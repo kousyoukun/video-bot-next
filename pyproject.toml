@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-bot-next"
+version = "0.1.0"
+description = "Distributed video downloader based on yt-dlp, Telegram (Telethon) and Redis"
+requires-python = ">=3.10"
+dependencies = [
+    "yt-dlp>=2024.10.22",
+    "telethon>=1.36",
+    "redis>=5.0",
+    "pydantic>=2.5",
+    "tomli>=2.0; python_version < '3.11'",
+    "structlog>=24.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+monitor = ["fastapi>=0.110", "uvicorn>=0.27"]
+
+[project.scripts]
+vdl = "vdl.__main__:main"
+vdl-monitor = "vdl_monitor.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+vdl_monitor = ["static/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

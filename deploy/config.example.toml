@@ -1,0 +1,46 @@
+[node]
+id = ""                      # 默认取 hostname
+concurrency = 2              # 同时下载数
+download_dir = "/data/downloads"
+heartbeat_interval = 5
+lease_ttl = 60
+
+[redis]
+url = "redis://redis:6379/0"
+key_prefix = "vdl:"
+
+[leader]
+lease_ttl = 15
+renew_interval = 5
+reap_interval = 10
+
+[telegram]
+session_dir = "/data/sessions"          # Telethon SQLite session 存放目录
+owner_id = 0                            # 唯一所有者 user_id（必填，可用 VDL_TELEGRAM_OWNER_ID 注入）
+channel_id = "-100xxxxxxxxxx"           # 固定归档频道（必填，Bot 需为频道管理员）
+proxy = ""                              # 可选：socks5://host:port，MTProto 连接代理
+
+[platforms]
+supported = ["youtube", "x"]            # v1 仅支持这两个平台
+max_playlist_items = 50                 # 播放列表展开条目上限
+
+[download]
+quality = "max"                         # 默认清晰度上限（Redis 中 /quality 设置优先）
+max_filesize = "2G"                     # 超过则尝试降级，降级后仍超过则拒绝
+max_downgrade_attempts = 3              # 超 2GB 时最多降级尝试次数
+proxy = ""
+
+[cookies]
+max_size = "512K"                       # 单平台 Cookies 内容大小上限
+
+[history]
+retention_days = 30                     # 历史记录保留天数
+
+[upload]
+max_size = "2G"                         # MTProto Bot 上传上限
+
+[monitor]
+host = "0.0.0.0"                        # 监控服务监听地址；本机部署建议 127.0.0.1
+port = 8080                             # 监控页面端口
+refresh_interval = 2                    # 前端轮询间隔（秒）
+token = ""                              # 访问令牌，建议通过 VDL_MONITOR_TOKEN 注入

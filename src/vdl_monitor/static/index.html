@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VDL 集群监控</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">VDL</div>
+      <div>
+        <h1>集群监控</h1>
+        <p class="subtitle">只读 Redis 观察 · 主从节点 / 任务执行 / 任务队列</p>
+      </div>
+    </div>
+    <div class="topbar-controls">
+      <span id="connection-pill" class="pill pill-muted">连接中…</span>
+      <span id="last-updated" class="muted">尚未刷新</span>
+      <div class="token-box">
+        <input id="token-input" type="password" placeholder="访问 Token（如已配置）" autocomplete="off">
+        <button id="token-save" class="btn btn-primary" type="button">保存</button>
+        <button id="token-clear" class="btn" type="button">清除</button>
+      </div>
+      <label class="toggle">
+        <input id="auto-refresh" type="checkbox" checked>
+        <span>自动刷新</span>
+      </label>
+      <button id="refresh-now" class="btn" type="button">刷新</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section id="overview-cards" class="cards" aria-label="集群总览"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>主从节点</h2>
+          <p class="muted">角色以当前 Leader 租约为准，心跳过期判定离线；点击节点查看执行中的任务。</p>
+        </div>
+        <span id="nodes-summary" class="muted"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>节点</th>
+              <th>角色</th>
+              <th>心跳剩余</th>
+              <th>并发 / 当前</th>
+              <th>利用率</th>
+              <th>版本</th>
+              <th>启动时间</th>
+            </tr>
+          </thead>
+          <tbody id="nodes-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel" id="node-tasks-panel">
+      <div class="panel-head">
+        <div>
+          <h2 id="node-tasks-title">节点任务执行</h2>
+          <p class="muted">展示选中节点当前持有租约的执行中任务。</p>
+        </div>
+        <span id="node-tasks-summary" class="muted"></span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>任务</th>
+              <th>标题 / 链接</th>
+              <th>状态</th>
+              <th>阶段</th>
+              <th>进度</th>
+              <th>速度 / ETA</th>
+              <th>尝试</th>
+              <th>租约剩余</th>
+              <th>更新时间</th>
+            </tr>
+          </thead>
+          <tbody id="node-tasks-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>任务队列</h2>
+          <p class="muted">Stream 消息消费后立即确认且不裁剪，排队深度以活跃任务状态与消费组 lag/pending 为准。</p>
+        </div>
+        <span id="queue-summary" class="muted"></span>
+      </div>
+      <div id="queue-status-chips" class="chips"></div>
+      <div id="stream-grid" class="mini-cards"></div>
+      <div class="split-grid">
+        <div>
+          <h3>排队 / 解析中任务</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>任务</th>
+                  <th>类型</th>
+                  <th>状态</th>
+                  <th>标题 / 链接</th>
+                  <th>创建时间</th>
+                </tr>
+              </thead>
+              <tbody id="waiting-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div>
+          <h3>最近死信</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>任务</th>
+                  <th>错误</th>
+                  <th>时间</th>
+                </tr>
+              </thead>
+              <tbody id="dlq-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="split-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>历史记录</h2>
+            <p class="muted">按完成时间倒序读取最近历史。</p>
+          </div>
+          <span id="history-summary" class="muted"></span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>任务</th>
+                <th>状态</th>
+                <th>标题 / 链接</th>
+                <th>清晰度</th>
+                <th>完成时间</th>
+              </tr>
+            </thead>
+            <tbody id="history-body"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <button id="history-prev" class="btn" type="button">上一页</button>
+          <span id="history-page-info" class="muted"></span>
+          <button id="history-next" class="btn" type="button">下一页</button>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>统计信息</h2>
+            <p class="muted">来自 Redis 计数器与当前集合。</p>
+          </div>
+        </div>
+        <div id="stats-grid" class="stats-grid"></div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

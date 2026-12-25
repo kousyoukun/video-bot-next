@@ -1,0 +1,29 @@
+services:
+  node:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      VDL_REDIS_URL: "${VDL_REDIS_URL:?请设置 VDL_REDIS_URL，例如 redis://host.docker.internal:6379/0}"
+      VDL_REDIS_PASSWORD: "${VDL_REDIS_PASSWORD:-}"
+      VDL_TELEGRAM_API_ID: "${VDL_TELEGRAM_API_ID}"
+      VDL_TELEGRAM_API_HASH: "${VDL_TELEGRAM_API_HASH}"
+      VDL_TELEGRAM_BOT_TOKEN: "${VDL_TELEGRAM_BOT_TOKEN}"
+      VDL_TELEGRAM_OWNER_ID: "${VDL_TELEGRAM_OWNER_ID}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./config.toml:/app/config.toml:ro
+      - node-data:/data
+    networks:
+      - vdl
+    deploy:
+      replicas: 3
+    restart: unless-stopped
+
+networks:
+  vdl:
+    driver: bridge
+
+volumes:
+  node-data:
