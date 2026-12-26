@@ -291,9 +291,8 @@ def download_candidate(
     opts.update(
         {
             "format": candidate.format_selector,
-            "outtmpl": os.path.join(
-                out_dir, "%(title).100s [%(id)s].%(ext)s"
-            ),
+            # 文件名仅使用视频 ID，避免长标题（尤其是多字节中文/emoji）触发 ENAMETOOLONG
+            "outtmpl": os.path.join(out_dir, "[%(id)s].%(ext)s"),
             "retries": 3,
             "fragment_retries": 3,
             "socket_timeout": 30,
