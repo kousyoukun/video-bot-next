@@ -43,11 +43,18 @@ class RedisConfig(BaseModel):
     url: str = "redis://localhost:6379/0"
     key_prefix: str = "vdl:"
     password: str = ""
+    socket_connect_timeout: float = 2.0
+    socket_timeout: float = 5.0
+    health_check_interval: int = 15
+    max_connections: int = 64
+    retry_attempts: int = 2
 
 
 class LeaderConfig(BaseModel):
-    lease_ttl: int = 15
+    lease_ttl: int = 30
     renew_interval: int = 5
+    renew_retry_interval: float = 1.0
+    grace_margin: int = 5
     reap_interval: int = 10
 
 

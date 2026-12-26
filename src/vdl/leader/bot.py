@@ -27,7 +27,9 @@ class TelegramBot:
         if not tg.owner_id:
             raise RuntimeError("telegram.owner_id 未配置，Bot 拒绝启动")
         os.makedirs(tg.session_dir, exist_ok=True)
-        session_path = os.path.join(tg.session_dir, "bot")
+        session_path = os.path.join(
+            tg.session_dir, "bot_%s" % self.config.node.id
+        )
         client = TelegramClient(
             session_path,
             tg.api_id,
@@ -35,7 +37,14 @@ class TelegramBot:
             receive_updates=True,
             proxy=tg.proxy or None,
         )
-        await client.start(bot_token=tg.bot_token)
+        try:
+            await asyncio.wait_for(client.start(bot_token=tg.bot_token), timeout=30)
+        except Exception:
+            try:
+                await asyncio.wait_for(client.disconnect(), timeout=5)
+            except Exception:
+                pass
+            raise
         self.client = client
         self.handlers.send = self.send
 
@@ -59,7 +68,7 @@ class TelegramBot:
             target: Any = tg.channel_id.strip()
             if target.lstrip("-").isdigit():
                 target = int(target)
-            await client.get_entity(target)
+            await asyncio.wait_for(client.get_entity(target), timeout=10)
         except Exception as exc:
             self.log.warning(
                 "channel_entity_check_failed",
@@ -74,12 +83,13 @@ class TelegramBot:
         return await self.client.send_message(chat_id, text)
 
     async def stop(self) -> None:
-        if self.client is not None:
+        client = self.client
+        self.client = None
+        if client is not None:
             try:
-                await self.client.disconnect()
+                await asyncio.wait_for(client.disconnect(), timeout=10)
             except Exception:  # pragma: no cover
                 pass
-            self.client = None
             self.log.info("bot_stopped")
 
     async def wait_until_disconnected(self) -> None:

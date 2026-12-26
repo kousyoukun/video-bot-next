@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import signal
+import time
 from typing import Any, List, Optional
 
 import redis.asyncio as aioredis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
 
 from vdl.config import Settings
 from vdl.core.cookies import CookieStore
@@ -32,10 +35,12 @@ class NodeRuntime:
         self.node_id = config.node.id
         self.log = get_logger("vdl.runtime")
         self.redis: Any = None
+        self.stream_redis: Any = None
         self.keys = Keys(config.redis.key_prefix)
         self._stop = asyncio.Event()
         self._bg_tasks: List[asyncio.Task] = []
         self._leader_tasks: List[asyncio.Task] = []
+        self._election_task: Optional[asyncio.Task] = None
         self._progress: Optional[ProgressReporter] = None
         self._reaper: Optional[Reaper] = None
         self._bot: Optional[TelegramBot] = None
@@ -45,12 +50,29 @@ class NodeRuntime:
         self._uploader: Optional[TelethonUploader] = None
         self._become_lock = asyncio.Lock()
 
+    def _build_redis(self, *, socket_timeout: float) -> Any:
+        cfg = self.config.redis
+        return aioredis.from_url(
+            cfg.url,
+            password=cfg.password or None,
+            decode_responses=True,
+            socket_connect_timeout=cfg.socket_connect_timeout,
+            socket_timeout=socket_timeout,
+            health_check_interval=cfg.health_check_interval,
+            max_connections=cfg.max_connections,
+            retry_on_timeout=True,
+            retry=Retry(
+                ExponentialBackoff(cap=1.0, base=0.2),
+                retries=max(cfg.retry_attempts, 0),
+            ),
+        )
+
     def _build(self) -> None:
         cfg = self.config
-        self.redis = aioredis.from_url(
-            cfg.redis.url,
-            password=cfg.redis.password or None,
-            decode_responses=True,
+        self.redis = self._build_redis(socket_timeout=cfg.redis.socket_timeout)
+        # 阻塞式 XREADGROUP 使用独立连接池与更宽松的读超时，避免影响选主/心跳。
+        self.stream_redis = self._build_redis(
+            socket_timeout=max(cfg.redis.socket_timeout + 5.0, 10.0)
         )
         store = TaskStore(
             self.redis,
@@ -86,6 +108,8 @@ class NodeRuntime:
             node_id=self.node_id,
             lease_ttl=cfg.leader.lease_ttl,
             renew_interval=cfg.leader.renew_interval,
+            renew_retry_interval=cfg.leader.renew_retry_interval,
+            grace_margin=cfg.leader.grace_margin,
             on_become_leader=self._on_become_leader,
             on_lose_leader=self._on_lose_leader,
         )
@@ -113,7 +137,7 @@ class NodeRuntime:
             proxy=cfg.telegram.proxy,
         )
         self._consumer = WorkerConsumer(
-            redis=self.redis,
+            redis=self.stream_redis,
             keys=self.keys,
             store=store,
             settings_store=settings_store,
@@ -148,6 +172,14 @@ class NodeRuntime:
                 if self._bot is None:
                     raise RuntimeError("bot not initialised")
                 await self._bot.start()
+                if self._elector is not None and (
+                    not self._elector.is_leader or self._elector.term != term
+                ):
+                    self.log.info(
+                        "leader_start_aborted", node_id=self.node_id, term=term
+                    )
+                    await self._bot.stop()
+                    return
                 if self._bot.client is None:
                     raise RuntimeError("bot client missing")
                 self._progress = self._progress_factory(self._bot.client)
@@ -198,6 +230,41 @@ class NodeRuntime:
                 await asyncio.sleep(min(attempt * 2, 10))
         raise RuntimeError("cannot connect to redis")
 
+    async def _election_watchdog(self) -> None:
+        threshold = max(float(self.config.leader.lease_ttl) * 3.0, 60.0)
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=5)
+                break
+            except asyncio.TimeoutError:
+                pass
+            if self._elector is None:
+                continue
+            task = self._election_task
+            stalled = time.monotonic() - self._elector.last_loop_at > threshold
+            if task is not None and not task.done() and not stalled:
+                continue
+            reason = (
+                "stalled"
+                if stalled
+                else ("missing" if task is None else "done")
+            )
+            self.log.warning(
+                "election_watchdog_restart",
+                node_id=self.node_id,
+                reason=reason,
+                stalled_seconds=round(
+                    time.monotonic() - self._elector.last_loop_at, 1
+                ),
+            )
+            if task is not None and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            self._elector.last_loop_at = time.monotonic()
+            self._election_task = asyncio.create_task(
+                self._elector.run(), name="election"
+            )
+
     async def run(self) -> None:
         self._build()
         await self._wait_redis()
@@ -206,10 +273,14 @@ class NodeRuntime:
         assert self._consumer is not None
 
         await self._registry.register("worker")
+        self._election_task = asyncio.create_task(
+            self._elector.run(), name="election"
+        )
         self._bg_tasks = [
             asyncio.create_task(self._registry.run(), name="heartbeat"),
-            asyncio.create_task(self._elector.run(), name="election"),
+            self._election_task,
             asyncio.create_task(self._consumer.run(), name="worker"),
+            asyncio.create_task(self._election_watchdog(), name="election-watchdog"),
         ]
         self._install_signals()
         self.log.info("node_started", node_id=self.node_id)
@@ -234,20 +305,27 @@ class NodeRuntime:
         await self._stop_leader_components()
         if self._consumer is not None:
             await self._consumer.stop()
-        for task in self._bg_tasks:
+        tasks = list(self._bg_tasks)
+        if (
+            self._election_task is not None
+            and self._election_task not in tasks
+        ):
+            tasks.append(self._election_task)
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        if self._bg_tasks:
-            await asyncio.gather(*self._bg_tasks, return_exceptions=True)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if self._registry is not None:
             await self._registry.unregister()
         if self._uploader is not None:
             await self._uploader.close()
-        if self.redis is not None:
-            try:
-                await self.redis.aclose()
-            except AttributeError:  # pragma: no cover - older redis-py
-                self.redis.close()
+        for client in (self.stream_redis, self.redis):
+            if client is not None:
+                try:
+                    await client.aclose()
+                except AttributeError:  # pragma: no cover - older redis-py
+                    client.close()
         self.log.info("node_stopped", node_id=self.node_id)
 
     def request_stop(self) -> None:

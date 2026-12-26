@@ -4,6 +4,16 @@
 
 详细设计见 [docs/design.md](docs/design.md)。
 
+## 该项目解决了什么问题
+
+- **下载与归档流程自动化**：把「提交链接 → 解析/下载 → 上传归档」串成一条无人值守链路，无需守着电脑手动保存、转存文件。
+- **Telegram 大文件与视频元数据问题**：由节点通过 MTProto 直接上传到固定归档频道，规避 Bot API 的大小限制；上传前用 ffprobe 读取真实宽高与时长并显式写入视频属性，避免视频被显示为正方形或时长为 `00:00`。
+- **多平台与合集批量处理**：统一支持 YouTube / X（Twitter）链接与播放列表、合集，自动展开子任务并并行调度，支持部分成功汇总。
+- **2GB 上传上限与清晰度权衡**：默认下载最高清晰度，超过 2GB 时自动逐级降级，避免人工反复选择格式；所有候选均超限时明确拒绝。
+- **需要登录的内容难以稳定获取**：统一管理各平台 Netscape 格式 Cookies，支持热更新、删除与探测；Cookies 未配置或失效时会明确告知用户并给出配置方法。
+- **单机下载不稳定、故障后状态丢失**：多节点同构部署，基于 Redis 租约选主与自动切换，配合任务租约、续期、重试上限、死信与终态幂等结算，节点重启或 Leader 切换不丢任务。
+- **集群运行状态不透明**：提供独立只读 Web 监控子应用，集中展示 Leader、节点、任务队列、死信、历史与统计信息，且不挂载主流程、不写 Redis。
+
 ## 功能特性
 
 - **多节点分布式部署**：所有节点同构，均具备下载与上传能力；通过 Redis 租约选举 Leader，Leader 故障后自动切换，不中断 Worker 运行时。
@@ -95,6 +105,8 @@ video-bot-next/
 
 ## 部署流程（Docker Compose）
 
+整体部署由三部分组成：**独立 Redis**、**3 个同构节点**（自动选主并运行 Bot）、**监控子应用**（独立 Web 服务，只读连接同一 Redis）。以下命令均在 `deploy/` 目录执行。
+
 ### 1. 准备配置
 
 ```bash
@@ -127,20 +139,14 @@ max_downgrade_attempts = 3
 max_size = "2G"
 ```
 
-将 [docker-compose.yml](deploy/docker-compose.yml) 中的配置挂载改为刚创建的 `config.toml`：
-
-```yaml
-volumes:
-  - ./config.toml:/app/config.toml:ro
-  - node-data:/data
-```
+[docker-compose.yml](deploy/docker-compose.yml) 与 [monitor-compose.yml](deploy/monitor-compose.yml) 默认都已挂载 `./config.toml`（容器内路径 `/app/config.toml`），无需再手动修改挂载配置；请确保 `deploy/config.toml` 存在且配置正确。
 
 ### 2. 配置环境变量
 
 在 `deploy/` 目录创建 `.env`（不要提交到版本库）：
 
 ```dotenv
-VDL_REDIS_URL=redis://host.docker.internal:6379/0
+VDL_REDIS_URL=redis://redis:6379/0
 VDL_REDIS_PASSWORD=请替换为强密码
 VDL_REDIS_BIND=0.0.0.0
 VDL_REDIS_PORT=6379
@@ -148,13 +154,16 @@ VDL_TELEGRAM_API_ID=1234567
 VDL_TELEGRAM_API_HASH=your_api_hash
 VDL_TELEGRAM_BOT_TOKEN=123456:your_bot_token
 VDL_TELEGRAM_OWNER_ID=123456789
+VDL_MONITOR_BIND=127.0.0.1
+VDL_MONITOR_PORT=8080
+VDL_MONITOR_TOKEN=请替换为访问令牌
 ```
 
 环境变量说明：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `VDL_REDIS_URL` | 是 | 节点连接的外部 Redis 地址；Redis 与节点同机时可用 `redis://host.docker.internal:6379/0`，跨机时填 `redis://<Redis 主机 IP>:6379/0` |
+| `VDL_REDIS_URL` | 是 | 节点与监控子应用连接 Redis 的地址；默认 Docker 部署使用共享网络 `vdl-net`，填 `redis://redis:6379/0`（Redis 容器服务名）；跨机部署时填 `redis://<Redis 主机 IP>:6379/0` |
 | `VDL_REDIS_PASSWORD` | 是 | Redis 密码，用于独立 Redis 服务与节点连接认证 |
 | `VDL_REDIS_BIND` | 否 | 独立 Redis 对外绑定的宿主机地址，默认 `0.0.0.0` |
 | `VDL_REDIS_PORT` | 否 | 独立 Redis 对外暴露的宿主机端口，默认 `6379` |
@@ -162,6 +171,9 @@ VDL_TELEGRAM_OWNER_ID=123456789
 | `VDL_TELEGRAM_API_HASH` | 是 | Telegram API Hash |
 | `VDL_TELEGRAM_BOT_TOKEN` | 是 | Bot Token |
 | `VDL_TELEGRAM_OWNER_ID` | 是 | 唯一所有者 user_id，覆盖 `config.toml` 中的 `owner_id` |
+| `VDL_MONITOR_BIND` | 否 | 监控子应用在宿主机上的绑定地址，默认 `127.0.0.1`；对外提供需配合防火墙/反向代理 |
+| `VDL_MONITOR_PORT` | 否 | 监控子应用在宿主机上的端口，默认 `8080` |
+| `VDL_MONITOR_TOKEN` | 否 | 监控页面/API 访问令牌；留空则不鉴权 |
 | `VDL_CONFIG` | 否 | 配置文件路径，默认 `/app/config.toml` |
 
 ### 3. 启动独立 Redis
@@ -178,13 +190,13 @@ docker compose -f redis-compose.yml up -d
 - 暴露端口默认监听 `0.0.0.0`，请务必设置强密码并通过防火墙/安全组限制可访问来源，不要直接暴露到公网。
 - 如需更改绑定地址或端口，在 `.env` 中设置 `VDL_REDIS_BIND`、`VDL_REDIS_PORT`，并同步修改 `VDL_REDIS_URL`。
 
-### 4. 启动节点服务
+### 4. 启动节点服务（3 个节点）
 
 ```bash
 docker compose up -d --build
 ```
 
-默认启动 2 个节点副本（`deploy.replicas: 2`），节点通过 `VDL_REDIS_URL` 连接独立部署的 Redis。如需更多节点：
+`deploy/docker-compose.yml` 默认设置 `deploy.replicas: 3`，会启动 3 个同构节点容器；节点通过 `VDL_REDIS_URL` 连接独立部署的 Redis。3 个节点启动后自动竞争选主，其中 1 个成为 Leader 并运行 Bot，其余作为 Worker；如需调整节点数量：
 
 ```bash
 docker compose up -d --scale node=3
@@ -194,13 +206,49 @@ docker compose up -d --scale node=3
 
 - 每个节点默认以容器 hostname 作为 `node.id`，无需手动区分；如需固定节点 ID，可在 `config.toml` 中设置，但不要给多个副本配置相同 `node.id`。
 - 节点 session 与下载临时目录使用 `node-data` 卷。
-- compose 已为节点添加 `host.docker.internal:host-gateway`，Linux 下也可用 `host.docker.internal` 访问宿主机上的 Redis。
+- Redis、节点与监控子应用通过共享 Docker 网络 `vdl-net` 通信（由 `redis-compose.yml` 创建），直接使用服务名 `redis:6379`，不经过 `host.docker.internal` 端口转发，减少宿主网络抖动导致的 Redis 超时。
 
-### 5. 检查运行状态
+### 5. 部署子项目：Web 监控子应用
+
+监控子应用（`src/vdl_monitor/`）是独立部署、独立启动的只读 Web 服务，复用 `deploy/.env` 中的 Redis 配置，只读连接同一 Redis，不写 Redis、不挂载主流程。监控变量（`VDL_MONITOR_BIND`、`VDL_MONITOR_PORT`、`VDL_MONITOR_TOKEN`）已在第 2 步的 `.env` 中配置。
+
+构建并启动：
+
+```bash
+docker compose -f monitor-compose.yml up -d --build
+```
+
+验证与查看日志：
+
+```bash
+docker compose -f monitor-compose.yml ps
+docker compose -f monitor-compose.yml logs -f
+curl -sS http://127.0.0.1:8080/healthz
+```
+
+访问 `http://127.0.0.1:8080/`，如配置了 Token，在页面顶部输入并保存。监控页面每 2 秒自动刷新，展示：
+
+- 当前 Leader、任期、Leader 租约剩余、在线/离线节点
+- 主从节点表、心跳剩余、并发利用率；点击节点查看该节点执行中的任务、阶段、进度、速度/ETA、租约剩余
+- 任务队列状态分布、Stream 消费组 `lag/pending/consumers`、排队/解析中任务、最近死信
+- 最近历史记录与统计信息
+
+监控子应用也挂载 `./config.toml`，其配置项位于 `[monitor]` 分区（`host`、`port`、`refresh_interval`、`token`），并支持环境变量 `VDL_MONITOR_HOST`、`VDL_MONITOR_PORT`、`VDL_MONITOR_TOKEN` 覆盖。
+
+本地直接启动（不使用 Docker 时）：
+
+```bash
+pip install -e ".[monitor]"
+VDL_REDIS_URL=redis://127.0.0.1:6379/0 VDL_MONITOR_TOKEN=your-token \
+  PYTHONPATH=src python -m vdl_monitor --config deploy/config.toml
+```
+
+### 6. 检查运行状态
 
 ```bash
 docker compose ps
 docker compose logs -f node
+docker compose -f monitor-compose.yml ps
 ```
 
 日志中出现以下事件表示运行正常：
@@ -216,7 +264,13 @@ docker compose logs -f node
 docker compose -f redis-compose.yml exec redis redis-cli -a '你的Redis密码' GET vdl:leader
 ```
 
-### 6. 初始化 Cookies（首次下载前）
+监控子应用健康检查：
+
+```bash
+curl -sS http://127.0.0.1:8080/healthz
+```
+
+### 7. 初始化 Cookies（首次下载前）
 
 部分 YouTube / X 内容需要登录态。在 Telegram 中私聊 Bot（必须是 `owner_id` 对应账号）：
 
@@ -224,42 +278,7 @@ docker compose -f redis-compose.yml exec redis redis-cli -a '你的Redis密码' 
 2. 按提示上传 Netscape 格式的 `cookies.txt` 文件（制表符分隔的 7 列；空格分隔会自动转换）
 3. 发送 `/cookies test youtube` 或 `/cookies test x` 验证可用性
 
-Cookies 保存在 Redis 的 `vdl:cookies:{platform}`，更新后对新任务立即生效，无需重启节点。
-
-### 7. 启动 Web 监控子应用（可选）
-
-监控子应用独立于节点集群，可随时单独启动/停止，只读连接同一 Redis，不写 Redis、不挂载主流程。
-
-在 `deploy/` 目录复用现有 `.env`（需包含 `VDL_REDIS_URL`、`VDL_REDIS_PASSWORD`），可选设置监控变量：
-
-```dotenv
-VDL_MONITOR_BIND=127.0.0.1        # 宿主机绑定地址，默认仅本机；对外提供需配合防火墙/反向代理
-VDL_MONITOR_PORT=8080             # 宿主机端口，默认 8080
-VDL_MONITOR_TOKEN=请替换为访问令牌  # 页面/API 访问 Token；留空则不鉴权
-```
-
-启动：
-
-```bash
-docker compose -f monitor-compose.yml up -d --build
-```
-
-访问 `http://127.0.0.1:8080/`，如配置了 Token，在页面顶部输入并保存。监控页面每 2 秒自动刷新，展示：
-
-- 当前 Leader、任期、Leader 租约剩余、在线/离线节点
-- 主从节点表、心跳剩余、并发利用率；点击节点查看该节点执行中的任务、阶段、进度、速度/ETA、租约剩余
-- 任务队列状态分布、Stream 消费组 `lag/pending/consumers`、排队/解析中任务、最近死信
-- 最近历史记录与统计信息
-
-本地直接启动：
-
-```bash
-pip install -e ".[monitor]"
-VDL_REDIS_URL=redis://127.0.0.1:6379/0 VDL_MONITOR_TOKEN=your-token \
-  PYTHONPATH=src python -m vdl_monitor --config deploy/config.toml
-```
-
-监控配置项位于 `config.toml` 的 `[monitor]` 分区（`host`、`port`、`refresh_interval`、`token`），支持环境变量 `VDL_MONITOR_HOST`、`VDL_MONITOR_PORT`、`VDL_MONITOR_TOKEN` 覆盖。
+Cookies 保存在 Redis 的 `vdl:cookies:{platform}`，更新后对新任务立即生效，无需重启节点。未配置或失效时，Bot 会在受理消息或失败消息中提示配置方法。
 
 ## Bot 使用说明
 
@@ -291,8 +310,8 @@ Bot 仅响应所有者的私聊消息。可用命令：
 | 分区 | 说明 |
 | --- | --- |
 | `[node]` | 节点 ID、并发数、下载目录、心跳与租约 TTL |
-| `[redis]` | Redis 地址、key 前缀（密码建议用环境变量注入） |
-| `[leader]` | Leader 租约 TTL、续约间隔、回收间隔 |
+| `[redis]` | Redis 地址、key 前缀、连接/命令超时、重试次数与连接池（密码建议用环境变量注入） |
+| `[leader]` | Leader 租约 TTL、正常续约间隔、异常快速重试间隔、宽限缓冲与回收间隔 |
 | `[telegram]` | session 目录、所有者、归档频道、MTProto 代理 |
 | `[platforms]` | 支持平台与播放列表展开上限 |
 | `[download]` | 默认清晰度、2GB 上限、最大降级次数、下载代理 |

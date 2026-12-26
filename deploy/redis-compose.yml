@@ -6,12 +6,19 @@ services:
       - "${VDL_REDIS_BIND:-0.0.0.0}:${VDL_REDIS_PORT:-6379}:6379"
     volumes:
       - redis-data:/data
+    networks:
+      - vdl
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${VDL_REDIS_PASSWORD}", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
+
+networks:
+  vdl:
+    name: vdl-net
+    driver: bridge
 
 volumes:
   redis-data:

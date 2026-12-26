@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.monitor
     environment:
-      VDL_REDIS_URL: "${VDL_REDIS_URL:?请设置 VDL_REDIS_URL，例如 redis://host.docker.internal:6379/0}"
+      VDL_REDIS_URL: "${VDL_REDIS_URL:?请设置 VDL_REDIS_URL，例如 redis://redis:6379/0}"
       VDL_REDIS_PASSWORD: "${VDL_REDIS_PASSWORD:-}"
       VDL_MONITOR_HOST: "0.0.0.0"
       VDL_MONITOR_TOKEN: "${VDL_MONITOR_TOKEN:-}"
@@ -14,4 +14,11 @@ services:
       - "${VDL_MONITOR_BIND:-127.0.0.1}:${VDL_MONITOR_PORT:-8080}:8080"
     volumes:
       - ./config.toml:/app/config.toml:ro
+    networks:
+      - vdl
     restart: unless-stopped
+
+networks:
+  vdl:
+    name: vdl-net
+    external: true

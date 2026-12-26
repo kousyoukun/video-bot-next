@@ -8,11 +8,18 @@ lease_ttl = 60
 [redis]
 url = "redis://redis:6379/0"
 key_prefix = "vdl:"
+socket_connect_timeout = 2.0            # 连接超时（秒）
+socket_timeout = 5.0                    # 普通命令超时（秒）
+health_check_interval = 15              # 空闲连接健康检查间隔（秒）
+max_connections = 64                    # 主客户端连接池上限
+retry_attempts = 2                      # 命令超时/连接错误时的重试次数
 
 [leader]
-lease_ttl = 15
-renew_interval = 5
-reap_interval = 10
+lease_ttl = 30                          # Leader 租约 TTL（秒），容忍短时续约超时
+renew_interval = 5                      # 正常续约间隔（秒）
+renew_retry_interval = 1.0              # 续约异常后的快速重试间隔（秒）
+grace_margin = 5                        # 距租约到期前主动降级的缓冲（秒）
+reap_interval = 10                      # 回收器扫描间隔（秒）
 
 [telegram]
 session_dir = "/data/sessions"          # Telethon SQLite session 存放目录

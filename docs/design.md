@@ -1,6 +1,6 @@
 # 分布式视频下载器（video-bot-next）设计文档
 
-- 版本：v0.13
+- 版本：v0.14
 - 日期：2026-12-26
 - 状态：已实现
 
@@ -25,6 +25,7 @@
 | v0.12 | 2026-12-25 | 新增子应用方案 | 新增独立只读 Web 监控子应用方案：FastAPI + 原生页面、简单 Token 访问控制、前端 2 秒轮询；监控集群主从节点、节点任务执行、任务队列、死信、历史记录与统计；独立目录、入口、Dockerfile 与 compose，不挂载主流程、不写 Redis；补充配置、项目结构、安全、可观测性、部署、测试与监控接口/页面设计 | 9、10、12、13、14、15、18 |
 | v0.12-r1 | 2026-12-25 | 监控子应用实现 | 按 v0.12 方案完成监控子应用代码落地：新增 `src/vdl_monitor/`（配置、只读聚合、FastAPI 接口与 Token 校验、原生监控页面）、`pyproject.toml` 的 `monitor` 可选依赖与 `vdl-monitor` 入口、`deploy/Dockerfile.monitor` 与 `deploy/monitor-compose.yml`、监控聚合与接口单测；完成真实 Redis 联调，未改动主流程代码 | 9、10、14、18 |
 | v0.13 | 2026-12-26 | Cookies 失败提示修复 | Cookies 未配置或失效时明确告知用户并给出配置方法：新增 `cookie_missing` 错误分类（不可重试），X 的 `Video #N is unavailable`、`No video could be found in this tweet` 等归类为 `cookie_invalid`；提交任务时若未配置 Cookies 立即在受理消息中提示；下载失败消息区分未配置/已失效并附 `/cookies set`、`/cookies test` 配置指引；`/cookies` 与 `/cookies test` 补充配置提示；Leader 进度循环扫描历史补发 Cookies 失败通知 | 5.1、7.4、7.6、8、12、15 |
+| v0.14 | 2026-12-26 | Redis 超时兜底 | 避免 Redis 间歇性超时导致无主：Redis/节点/监控子应用统一加入共享 Docker 网络 `vdl-net`，使用 `redis://redis:6379/0`；Redis 客户端增加连接/命令超时、健康检查与有限重试，阻塞式 `XREADGROUP` 使用独立连接池；Leader 续约失败在安全宽限期内快速重试，仅 fencing 失败或宽限期耗尽才降级；follower 抢主采用指数退避抖动；选主回调后台化，Bot 启停超时且不阻塞选主；新增选主看门狗自动重建异常协程；Bot 会话按节点隔离；默认 `lease_ttl` 提升至 30s | 4.1、4.3、9、12、14、15 |
 
 ## 1. 背景与目标
 
@@ -103,7 +104,7 @@ flowchart LR
 
 ### 3.1 Leader 节点
 
-- **选举与续约**：持有 `vdl:leader` 租约，周期续约；续约失败立即停止 Bot 与调度器（进入降级态）。
+- **选举与续约**：持有 `vdl:leader` 租约，周期续约；短时超时在安全宽限期内快速重试，仅 fencing 失败或宽限期耗尽才停止 Bot 与调度器（进入降级态）。
 - **Telegram Bot（Telethon）**：`events.NewMessage` / `events.CallbackQuery` 接收私聊消息与按钮回调（含所有者发送的 Cookies 文件），仅响应 `owner_id` 的私聊，解析命令与链接。
 - **任务接入**：校验 URL 与平台（仅 YouTube/X）、去重（可选）、生成短任务 ID、写任务记录、投递到任务流、回复受理消息。
 - **进度回写**：订阅/轮询活跃任务进度，节流编辑进度消息；`batch` 父任务聚合子任务进度；任务终态时发送结果卡片（频道消息链接、错误信息）。
@@ -130,13 +131,15 @@ flowchart LR
 ### 4.1 租约获取与续约
 
 ```text
-key: vdl:leader        value: <node_id>        TTL: 15s
+key: vdl:leader        value: <node_id>        TTL: 30s
 key: vdl:leader:term   integer fencing token   （每次成功当选自增）
 ```
 
-- 抢锁：`SET vdl:leader <node_id> NX PX 15000`，成功后 `INCR vdl:leader:term` 作为当前任期 `term`。
-- 续约（Lua，保证原子性）：仅当 `GET vdl:leader == node_id` 时 `PEXPIRE 15000`，返回当前 term。
-- 续约间隔：5s（TTL 的 1/3），连续续约失败 2 次或返回 term 变化即认为失去主身份。
+- 抢锁：`SET vdl:leader <node_id> NX PX 30000`，成功后 `INCR vdl:leader:term` 作为当前任期 `term`。
+- 续约（Lua，保证原子性）：仅当 `GET vdl:leader == node_id` 时 `PEXPIRE 30000`，返回当前 term。
+- 续约间隔：5s；续约异常时在安全宽限期（`lease_ttl - grace_margin`，默认 25s）内按 `renew_retry_interval`（默认 1s）快速重试；仅明确 fencing 失败（返回 -1/term 不匹配）或宽限期耗尽才失去主身份。
+- 抢主失败：Redis 异常时使用带 jitter 的指数退避（0.5s→1s→2s→4s→最大 10s），恢复后快速重试；锁被占用时 2~5s 抖动重试。
+- 回调与选主解耦：`on_become_leader` / `on_lose_leader` 在后台任务执行；Bot 启动/停止有超时；选主循环不被回调阻塞，并由看门狗在协程异常或长时间无进展时重建。
 - 主动退出：Lua 比较并删除（仅当 value == 自身），随后停止 Bot。
 
 ### 4.2 防脑裂
@@ -152,9 +155,10 @@ stateDiagram-v2
     [*] --> Follower
     Follower --> Candidate: 定时尝试抢锁
     Candidate --> Leader: SET NX 成功
-    Candidate --> Follower: 抢锁失败（退避 2~5s 抖动）
-    Leader --> Follower: 续约失败 / term 变化 / 主动退出
+    Candidate --> Follower: 抢锁失败（占用 2~5s 抖动 / 异常指数退避）
     Leader --> Leader: 续约成功（继续运行 Bot+调度）
+    Leader --> Leader: 续约超时（宽限期内快速重试）
+    Leader --> Follower: fencing 失败 / 宽限期耗尽 / 主动退出
 ```
 
 节点启动即参与选举，任一节点都可能成为 Leader；Worker 能力与 Leader 能力共存于同一进程，选主只决定是否额外启用 Bot 与调度组件，不改变节点的任务消费、下载与上传能力。角色切换时 Worker 运行时持续运行，无需重启或重新注册。
@@ -475,8 +479,10 @@ url = "redis://redis:6379/0"
 key_prefix = "vdl:"
 
 [leader]
-lease_ttl = 15
+lease_ttl = 30
 renew_interval = 5
+renew_retry_interval = 1.0
+grace_margin = 5
 reap_interval = 10
 
 [telegram]
