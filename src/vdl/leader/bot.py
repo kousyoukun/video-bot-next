@@ -5,10 +5,25 @@ import os
 from typing import Any, Optional
 
 from telethon import TelegramClient, events
+from telethon.tl.types import BotCommand
 
 from vdl.config import Settings
 from vdl.core.logging import get_logger
 from vdl.leader.handlers import CommandHandlers
+
+BOT_COMMANDS = [
+    ("start", "查看帮助"),
+    ("dl", "提交下载链接"),
+    ("status", "查看任务/批次进度"),
+    ("cancel", "取消任务或批次"),
+    ("history", "查看最近 30 天历史"),
+    ("queue", "查看队列"),
+    ("quality", "查看/设置清晰度"),
+    ("cookies", "查看/配置 Cookies"),
+    ("nodes", "查看节点"),
+    ("stats", "查看统计"),
+    ("leader", "查看 Leader 信息"),
+]
 
 
 class TelegramBot:
@@ -46,6 +61,15 @@ class TelegramBot:
                 pass
             raise
         self.client = client
+        try:
+            await asyncio.wait_for(
+                client.set_bot_commands(
+                    [BotCommand(name, desc) for name, desc in BOT_COMMANDS]
+                ),
+                timeout=15,
+            )
+        except Exception as exc:
+            self.log.warning("bot_set_commands_failed", error=str(exc))
         self.handlers.send = self.send
 
         async def on_message(event: Any) -> None:
