@@ -11,6 +11,7 @@ import yt_dlp
 
 from vdl.core.models import ErrorCode
 from vdl.core.quality import Candidate
+from vdl.core.validation import detect_platform
 
 
 class DownloadCancelled(Exception):
@@ -193,6 +194,23 @@ def probe_media_metadata(path: str) -> Dict[str, Any]:
     return result
 
 
+def _is_playlist_info(info: Any) -> bool:
+    """Whether yt-dlp returned a playlist/multi-video instead of one video."""
+    return isinstance(info, dict) and (
+        info.get("_type") in ("playlist", "multi_video")
+        or info.get("entries") is not None
+    )
+
+
+def _x_single_video_url(display_id: str, index: int) -> str:
+    """Build a per-video X URL so yt-dlp extracts only the requested video.
+
+    TwitterIE only honors noplaylist when the URL carries a video index;
+    otherwise it expands the tweet into a playlist of all its videos.
+    """
+    return "https://x.com/i/web/status/%s/video/%d" % (display_id, index)
+
+
 def probe(
     url: str,
     cookies_path: Optional[str] = None,
@@ -206,6 +224,10 @@ def probe(
         info = ydl.extract_info(url, download=False)
     if not isinstance(info, dict):
         raise UnsupportedError("empty metadata")
+    if _is_playlist_info(info):
+        raise UnsupportedError(
+            "URL resolves to a playlist instead of a single video"
+        )
     return info
 
 
@@ -225,6 +247,7 @@ def expand_entries(
     if not isinstance(info, dict):
         raise UnsupportedError("empty metadata")
 
+    platform = detect_platform(url)
     raw_entries = info.get("entries")
     truncated = False
     entries: List[Dict[str, str]] = []
@@ -233,8 +256,23 @@ def expand_entries(
         if len(filtered) > max_items:
             truncated = True
             filtered = filtered[:max_items]
+        x_video_index = 0
         for entry in filtered:
-            entry_url = entry.get("webpage_url") or entry.get("url") or ""
+            entry_url = ""
+            # X multi-video tweets yield resolved video entries whose
+            # webpage_url is the shared tweet URL. Use a per-video URL instead.
+            if (
+                platform == "x"
+                and entry.get("_type") not in ("url", "url_transparent")
+                and entry.get("display_id")
+                and entry.get("id")
+            ):
+                x_video_index += 1
+                entry_url = _x_single_video_url(
+                    str(entry["display_id"]), x_video_index
+                )
+            if not entry_url:
+                entry_url = entry.get("webpage_url") or entry.get("url") or ""
             if not entry_url:
                 continue
             entries.append(
@@ -315,6 +353,10 @@ def download_candidate(
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
+            if _is_playlist_info(info):
+                raise UnsupportedError(
+                    "URL resolves to a playlist instead of a single video"
+                )
             path = None
             candidate_paths: List[str] = []
             for rd in info.get("requested_downloads") or []:
