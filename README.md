@@ -103,9 +103,11 @@ video-bot-next/
 
 > 容器镜像已内置 `ffmpeg`（含 `ffprobe`）与 `Deno`；新版 yt-dlp 解析 YouTube 需要 JS 运行时与 EJS 挑战求解组件，运行时首次使用会拉取并缓存求解组件。
 
+> YouTube 对部分出口 IP / 客户端会触发 “Sign in to confirm you're not a bot”。项目镜像已内置 BgUtils PO Token 插件，`docker-compose.yml` / `docker-compose.hub.yml` 内置 `bgutil-provider` 服务（PO Token 生成服务），节点通过 `[download].pot_provider_url` 访问它。PO Token 不能绕过基于 IP 的登录限制，仍可能需要在 Bot 中配置 YouTube Cookies。
+
 ## 部署流程（Docker Compose）
 
-整体部署由三部分组成：**独立 Redis**、**3 个同构节点**（自动选主并运行 Bot）、**监控子应用**（独立 Web 服务，只读连接同一 Redis）。以下命令均在 `deploy/` 目录执行。
+整体部署由四部分组成：**独立 Redis**、**3 个同构节点**（自动选主并运行 Bot，同时启动内置的 `bgutil-provider` PO Token 服务）、**监控子应用**（独立 Web 服务，只读连接同一 Redis）。以下命令均在 `deploy/` 目录执行。
 
 ### 1. 准备配置
 
@@ -123,7 +125,6 @@ download_dir = "/data/downloads"
 
 [telegram]
 session_dir = "/data/sessions"
-owner_id = 123456789                  # 你的 Telegram user_id
 channel_id = "-100xxxxxxxxxx"         # 固定归档频道，Bot 需有发帖权限
 
 [platforms]
@@ -134,6 +135,7 @@ max_playlist_items = 50
 quality = "max"
 max_filesize = "2G"
 max_downgrade_attempts = 3
+pot_provider_url = "http://bgutil-provider:4416"  # Compose 内置 PO Token 服务；留空禁用
 
 [upload]
 max_size = "2G"
@@ -170,7 +172,7 @@ VDL_MONITOR_TOKEN=请替换为访问令牌
 | `VDL_TELEGRAM_API_ID` | 是 | Telegram API ID |
 | `VDL_TELEGRAM_API_HASH` | 是 | Telegram API Hash |
 | `VDL_TELEGRAM_BOT_TOKEN` | 是 | Bot Token |
-| `VDL_TELEGRAM_OWNER_ID` | 是 | 唯一所有者 user_id，覆盖 `config.toml` 中的 `owner_id` |
+| `VDL_TELEGRAM_OWNER_ID` | 是 | 唯一所有者 user_id（仅通过 `.env` 注入） |
 | `VDL_MONITOR_BIND` | 否 | 监控子应用在宿主机上的绑定地址，默认 `127.0.0.1`；对外提供需配合防火墙/反向代理 |
 | `VDL_MONITOR_PORT` | 否 | 监控子应用在宿主机上的端口，默认 `8080` |
 | `VDL_MONITOR_TOKEN` | 否 | 监控页面/API 访问令牌；留空则不鉴权 |
@@ -233,7 +235,7 @@ curl -sS http://127.0.0.1:8080/healthz
 - 任务队列状态分布、Stream 消费组 `lag/pending/consumers`、排队/解析中任务、最近死信
 - 最近历史记录与统计信息
 
-监控子应用也挂载 `./config.toml`，其配置项位于 `[monitor]` 分区（`host`、`port`、`refresh_interval`、`token`），并支持环境变量 `VDL_MONITOR_HOST`、`VDL_MONITOR_PORT`、`VDL_MONITOR_TOKEN` 覆盖。
+监控子应用也挂载 `./config.toml`，其配置项位于 `[monitor]` 分区（`host`、`port`、`refresh_interval`），并支持环境变量 `VDL_MONITOR_HOST`、`VDL_MONITOR_PORT` 覆盖；访问令牌由 `VDL_MONITOR_TOKEN` 注入。
 
 本地直接启动（不使用 Docker 时）：
 
@@ -310,11 +312,11 @@ Bot 仅响应所有者的私聊消息。可用命令：
 | 分区 | 说明 |
 | --- | --- |
 | `[node]` | 节点 ID、并发数、下载目录、心跳与租约 TTL |
-| `[redis]` | Redis 地址、key 前缀、连接/命令超时、重试次数与连接池（密码建议用环境变量注入） |
+| `[redis]` | key 前缀、连接/命令超时、重试次数与连接池（地址与密码通过 `VDL_REDIS_URL`、`VDL_REDIS_PASSWORD` 注入） |
 | `[leader]` | Leader 租约 TTL、正常续约间隔、异常快速重试间隔、宽限缓冲与回收间隔 |
-| `[telegram]` | session 目录、所有者、归档频道、MTProto 代理 |
+| `[telegram]` | session 目录、归档频道、MTProto 代理（凭据与所有者通过 `.env` 注入） |
 | `[platforms]` | 支持平台与播放列表展开上限 |
-| `[download]` | 默认清晰度、2GB 上限、最大降级次数、下载代理 |
+| `[download]` | 默认清晰度、2GB 上限、最大降级次数、下载代理、PO Token provider 地址 |
 | `[cookies]` | Cookies 内容大小上限（默认 512K） |
 | `[history]` | 历史保留天数（默认 30） |
 | `[upload]` | MTProto 单文件上传上限（默认 2G） |

@@ -100,7 +100,9 @@ def classify_download_error(exc: BaseException) -> str:
 
 
 def _base_opts(
-    cookies_path: Optional[str] = None, proxy: Optional[str] = None
+    cookies_path: Optional[str] = None,
+    proxy: Optional[str] = None,
+    pot_provider_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     opts: Dict[str, Any] = {
         "quiet": True,
@@ -115,6 +117,11 @@ def _base_opts(
         opts["cookiefile"] = cookies_path
     if proxy:
         opts["proxy"] = proxy
+    if pot_provider_url:
+        # BgUtils PO Token HTTP provider (yt-dlp plugin bgutil-ytdlp-pot-provider).
+        opts["extractor_args"] = {
+            "youtubepot-bgutilhttp": {"base_url": [pot_provider_url]}
+        }
     return opts
 
 
@@ -190,9 +197,10 @@ def probe(
     url: str,
     cookies_path: Optional[str] = None,
     proxy: Optional[str] = None,
+    pot_provider_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Metadata-only probe used for preflight and quality selection."""
-    opts = _base_opts(cookies_path, proxy)
+    opts = _base_opts(cookies_path, proxy, pot_provider_url)
     opts["skip_download"] = True
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -206,9 +214,10 @@ def expand_entries(
     cookies_path: Optional[str] = None,
     proxy: Optional[str] = None,
     max_items: int = 50,
+    pot_provider_url: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, str]], bool]:
     """Expand a batch URL into item entries (single video -> one entry)."""
-    opts = _base_opts(cookies_path, proxy)
+    opts = _base_opts(cookies_path, proxy, pot_provider_url)
     opts["skip_download"] = True
     opts["extract_flat"] = "in_playlist"
     with yt_dlp.YoutubeDL(opts) as ydl:
@@ -256,6 +265,7 @@ def download_candidate(
     proxy: Optional[str] = None,
     progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    pot_provider_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Download one candidate format into out_dir. Raises typed errors."""
     os.makedirs(out_dir, exist_ok=True)
@@ -287,7 +297,7 @@ def download_candidate(
             if progress_cb:
                 progress_cb({"stage": "merging", "percent": 99.0})
 
-    opts = _base_opts(cookies_path, proxy)
+    opts = _base_opts(cookies_path, proxy, pot_provider_url)
     opts.update(
         {
             "format": candidate.format_selector,
@@ -387,6 +397,7 @@ def test_cookies(
     platform: str,
     cookies_path: Optional[str] = None,
     proxy: Optional[str] = None,
+    pot_provider_url: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Best-effort lightweight cookie probe (no download)."""
     probe_urls = {
@@ -397,7 +408,12 @@ def test_cookies(
     if not url:
         return False, "unsupported platform"
     try:
-        probe(url, cookies_path=cookies_path, proxy=proxy)
+        probe(
+            url,
+            cookies_path=cookies_path,
+            proxy=proxy,
+            pot_provider_url=pot_provider_url,
+        )
         return True, "ok"
     except Exception as exc:
         code = classify_download_error(exc)

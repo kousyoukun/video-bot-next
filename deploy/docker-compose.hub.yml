@@ -1,4 +1,11 @@
 services:
+  bgutil-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    init: true
+    networks:
+      - vdl
+    restart: unless-stopped
+
   node:
     image: kousyoukun/video-bot-next:latest
     environment:

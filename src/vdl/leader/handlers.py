@@ -382,7 +382,10 @@ class CommandHandlers:
             ok, message = await loop.run_in_executor(
                 None,
                 lambda: downloader.test_cookies(
-                    platform, cookies_path=tmp_path, proxy=self.config.download.proxy
+                    platform,
+                    cookies_path=tmp_path,
+                    proxy=self.config.download.proxy,
+                    pot_provider_url=self.config.download.pot_provider_url,
                 ),
             )
             if ok:

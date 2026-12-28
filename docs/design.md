@@ -1,7 +1,7 @@
 # 分布式视频下载器（video-bot-next）设计文档
 
-- 版本：v0.14
-- 日期：2026-12-26
+- 版本：v0.15
+- 日期：2026-12-27
 - 状态：已实现
 
 ## 变更记录
@@ -26,6 +26,7 @@
 | v0.12-r1 | 2026-12-25 | 监控子应用实现 | 按 v0.12 方案完成监控子应用代码落地：新增 `src/vdl_monitor/`（配置、只读聚合、FastAPI 接口与 Token 校验、原生监控页面）、`pyproject.toml` 的 `monitor` 可选依赖与 `vdl-monitor` 入口、`deploy/Dockerfile.monitor` 与 `deploy/monitor-compose.yml`、监控聚合与接口单测；完成真实 Redis 联调，未改动主流程代码 | 9、10、14、18 |
 | v0.13 | 2026-12-26 | Cookies 失败提示修复 | Cookies 未配置或失效时明确告知用户并给出配置方法：新增 `cookie_missing` 错误分类（不可重试），X 的 `Video #N is unavailable`、`No video could be found in this tweet` 等归类为 `cookie_invalid`；提交任务时若未配置 Cookies 立即在受理消息中提示；下载失败消息区分未配置/已失效并附 `/cookies set`、`/cookies test` 配置指引；`/cookies` 与 `/cookies test` 补充配置提示；Leader 进度循环扫描历史补发 Cookies 失败通知 | 5.1、7.4、7.6、8、12、15 |
 | v0.14 | 2026-12-26 | Redis 超时兜底 | 避免 Redis 间歇性超时导致无主：Redis/节点/监控子应用统一加入共享 Docker 网络 `vdl-net`，使用 `redis://redis:6379/0`；Redis 客户端增加连接/命令超时、健康检查与有限重试，阻塞式 `XREADGROUP` 使用独立连接池；Leader 续约失败在安全宽限期内快速重试，仅 fencing 失败或宽限期耗尽才降级；follower 抢主采用指数退避抖动；选主回调后台化，Bot 启停超时且不阻塞选主；新增选主看门狗自动重建异常协程；Bot 会话按节点隔离；默认 `lease_ttl` 提升至 30s | 4.1、4.3、9、12、14、15 |
+| v0.15 | 2026-12-27 | PO Token 集成 | 降低 YouTube “Sign in to confirm you're not a bot” 触发概率：依赖新增 `bgutil-ytdlp-pot-provider>=2.0.2` 且 `yt-dlp` 最低版本提升至 `2025.05.22`；`[download]` 新增 `pot_provider_url`，配置后向 yt-dlp 传入 `youtubepot-bgutilhttp:base_url`；`docker-compose.yml` / `docker-compose.hub.yml` 内置 `bgutil-provider` 服务；探测、展开、下载与 `/cookies test` 均透传该配置 | 8、9、14、15 |
 
 ## 1. 背景与目标
 
@@ -443,6 +444,7 @@ stateDiagram-v2
   - `quiet/no_warnings`：日志走结构化日志
   - 下载后媒体探测：调用 `ffprobe` 读取实际 `width/height/duration`（处理 90°/270° 旋转交换宽高）；探测失败回退 yt-dlp `info.width/height/duration` 与候选格式宽高，宽度仍缺失时按 16:9 由高度推导；结果写入任务 `meta.width/height/duration` 并传给上传器
   - `remote_components`: `["ejs:github"]`（当前 yt-dlp 解析 YouTube 需 EJS 挑战求解组件；运行环境需提供 Deno/Node 等 JS 运行时，Docker 镜像内置 Deno）
+  - `extractor_args`: 配置 `[download].pot_provider_url` 时传入 `youtubepot-bgutilhttp:base_url=<url>`，由 BgUtils PO Token provider 生成 GVS/Player PO Token，降低 “Sign in to confirm you're not a bot” 触发概率；PO Token 不能绕过基于 IP 的登录限制，仍可能依赖 Cookies
   - 输出路径解析：优先取 `requested_downloads[*].filepath`，其次进度钩子 `finished` 路径与 `prepare_filename`，最后回退到任务目录内最新非临时媒体文件，兼容音视频合并后扩展名变化（如 `.m4a` → `.mp4`）
 - **清晰度选择与降级**：
   - 读取任务预检时的 `quality_requested`（来自 `vdl:settings.quality`，默认 `max`）。
@@ -500,6 +502,7 @@ quality = "max"                         # 默认清晰度上限（Redis 中 /qua
 max_filesize = "2G"                     # 超过则尝试降级，降级后仍超过则拒绝
 max_downgrade_attempts = 3              # 超 2GB 时最多降级尝试次数
 proxy = ""
+pot_provider_url = "http://bgutil-provider:4416"  # BgUtils PO Token provider 地址，留空禁用
 
 [cookies]
 max_size = "512K"                       # 单平台 Cookies 内容大小上限
@@ -567,7 +570,7 @@ video-bot-next/
     ├── Dockerfile
     ├── Dockerfile.monitor     # 监控子应用镜像（不含 ffmpeg/Deno）
     ├── redis-compose.yml      # 独立部署单机 redis，对外暴露端口
-    ├── docker-compose.yml     # 多个 node（可 scale），连接外部 redis
+    ├── docker-compose.yml     # 多个 node（可 scale）+ bgutil-provider（PO Token），连接外部 redis
     ├── monitor-compose.yml    # 监控子应用独立编排
     └── config.example.toml
 ```
@@ -625,7 +628,7 @@ video-bot-next/
 - 镜像内置 `ffmpeg`、`Deno` 与固定版本 `yt-dlp`，定期重建以跟进站点适配。
 - `docker-compose` 编排（Redis 与节点分开部署）：
   - `deploy/redis-compose.yml`：独立启动单机 Redis，开启 AOF 持久化，数据卷挂载到宿主机，配置密码认证；通过 `${VDL_REDIS_BIND:-0.0.0.0}:${VDL_REDIS_PORT:-6379}:6379` 对外暴露服务，需用防火墙/安全组限制来源。
-  - `deploy/docker-compose.yml`：仅包含 `node` 服务，同一镜像，多个实例（默认 2~3 个，可按需 `scale`），不同 `node.id` 由 hostname 自动生成；挂载下载临时目录与 session 目录；通过必填环境变量 `VDL_REDIS_URL` 连接独立 Redis（同机可用 `host.docker.internal`，compose 已配置 `host-gateway`）。
+  - `deploy/docker-compose.yml`：包含 `node` 服务（同一镜像，多个实例，默认 2~3 个，可按需 `scale`，不同 `node.id` 由 hostname 自动生成；挂载下载临时目录与 session 目录；通过必填环境变量 `VDL_REDIS_URL` 连接独立 Redis）与 `bgutil-provider` 服务（BgUtils PO Token HTTP provider，仅加入 `vdl` 内网，不对外暴露端口，节点通过 `[download].pot_provider_url` 访问）。
   - `deploy/Dockerfile.monitor` + `deploy/monitor-compose.yml`：Web 监控子应用独立镜像与编排（不含 ffmpeg/Deno），单独启动/停止，不依赖节点 compose；复用同一 Redis 与只读挂载的 `config.toml`，默认映射 `${VDL_MONITOR_BIND:-127.0.0.1}:${VDL_MONITOR_PORT:-8080}:8080`，通过 `VDL_MONITOR_TOKEN` 控制访问。
   - 所有节点共享同一个 `config.toml`（只读挂载）与环境变量密钥。
 - Redis 为单点：故障期间集群暂停接收与调度，恢复后自动继续；通过 AOF + 定期备份降低数据丢失风险（历史记录与 Cookies 均存于此）。

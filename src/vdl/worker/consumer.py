@@ -63,6 +63,7 @@ class WorkerConsumer:
         self.max_filesize = config.max_filesize_bytes
         self.max_downgrade = config.download.max_downgrade_attempts
         self.proxy = config.download.proxy
+        self.pot_provider_url = config.download.pot_provider_url
         self.lease_ttl = config.node.lease_ttl
         self.log = get_logger("vdl.worker")
         self._stop = asyncio.Event()
@@ -246,6 +247,7 @@ class WorkerConsumer:
                     cookies_path=cookies_path,
                     proxy=self.proxy,
                     max_items=self.max_items,
+                    pot_provider_url=self.pot_provider_url,
                 ),
             )
         except Exception as exc:
@@ -287,7 +289,10 @@ class WorkerConsumer:
             info = await loop.run_in_executor(
                 None,
                 lambda: downloader.probe(
-                    task.url, cookies_path=cookies_path, proxy=self.proxy
+                    task.url,
+                    cookies_path=cookies_path,
+                    proxy=self.proxy,
+                    pot_provider_url=self.pot_provider_url,
                 ),
             )
         except Exception as exc:
@@ -332,6 +337,7 @@ class WorkerConsumer:
                         proxy=self.proxy,
                         progress_cb=progress_cb,
                         cancel_event=abort_event,
+                        pot_provider_url=self.pot_provider_url,
                     ),
                 )
                 break

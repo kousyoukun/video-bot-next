@@ -78,6 +78,7 @@ class DownloadConfig(BaseModel):
     max_filesize: str = "2G"
     max_downgrade_attempts: int = 3
     proxy: str = ""
+    pot_provider_url: str = ""
 
 
 class CookiesConfig(BaseModel):
