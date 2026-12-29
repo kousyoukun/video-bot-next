@@ -5,7 +5,8 @@ import os
 from typing import Any, Optional
 
 from telethon import TelegramClient, events
-from telethon.tl.types import BotCommand
+from telethon.tl.functions.bots import SetBotCommandsRequest
+from telethon.tl.types import BotCommand, BotCommandScopeDefault
 
 from vdl.config import Settings
 from vdl.core.logging import get_logger
@@ -63,8 +64,15 @@ class TelegramBot:
         self.client = client
         try:
             await asyncio.wait_for(
-                client.set_bot_commands(
-                    [BotCommand(name, desc) for name, desc in BOT_COMMANDS]
+                client(
+                    SetBotCommandsRequest(
+                        scope=BotCommandScopeDefault(),
+                        lang_code="",
+                        commands=[
+                            BotCommand(name, desc)
+                            for name, desc in BOT_COMMANDS
+                        ],
+                    )
                 ),
                 timeout=15,
             )
