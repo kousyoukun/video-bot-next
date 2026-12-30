@@ -5,7 +5,6 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from vdl.core.cookies import is_cookie_error
 from vdl.core.keys import Keys
 from vdl.core.logging import get_logger
 from vdl.core.models import TaskKind, TaskRecord, TaskStatus, TERMINAL_STATUSES
@@ -141,7 +140,7 @@ class ProgressReporter:
         self.edit_interval = edit_interval
         self._last_edit: Dict[Tuple[str, str], float] = {}
         self._last_text: Dict[Tuple[str, str], str] = {}
-        self._notified_cookie: set[str] = set()
+        self._notified_terminal: set[str] = set()
         self._stop = asyncio.Event()
         self.log = get_logger("vdl.progress")
 
@@ -173,10 +172,10 @@ class ProgressReporter:
                     continue
                 text = format_task_text(task, task.progress or {})
             await self._maybe_edit(task, text)
-        await self._notify_cookie_failures(active_ids)
+        await self._notify_terminal_tasks(active_ids)
 
-    async def _notify_cookie_failures(self, active_ids: List[str]) -> None:
-        """确保 Cookies 相关失败通知送达用户（即使任务已离开 active 集合）。"""
+    async def _notify_terminal_tasks(self, active_ids: List[str]) -> None:
+        """确保终态通知送达用户（即使任务已离开 active 集合）。"""
         try:
             recent = await self.redis.zrevrange(self.keys.history, 0, 19)
         except Exception:
@@ -185,15 +184,16 @@ class ProgressReporter:
         now = time.time()
         for raw_id in recent or []:
             task_id = raw_id.decode() if isinstance(raw_id, bytes) else str(raw_id)
-            if task_id in self._notified_cookie or task_id in active:
+            if task_id in self._notified_terminal or task_id in active:
                 continue
             task = await self.store.get_task(task_id)
             if task is None:
                 continue
-            self._notified_cookie.add(task_id)
-            if task.status != TaskStatus.FAILED.value or task.parent_id:
-                continue
-            if not is_cookie_error(task.error):
+            self._notified_terminal.add(task_id)
+            if task.parent_id or task.status not in (
+                TaskStatus.FAILED.value,
+                TaskStatus.CANCELED.value,
+            ):
                 continue
             try:
                 finished_at = float(task.finished_at or 0)
@@ -214,7 +214,7 @@ class ProgressReporter:
                     await self.bot_client.send_message(chat, text)
                 except Exception as exc:
                     self.log.warning(
-                        "cookie_failure_notify_failed",
+                        "terminal_task_notify_failed",
                         task_id=task_id,
                         error=str(exc),
                     )

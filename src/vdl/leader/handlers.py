@@ -84,7 +84,16 @@ class CommandHandlers:
         sender_id = int(getattr(event, "sender_id", 0) or 0)
         if not self._is_owner_private(event, sender_id):
             return
-        chat_id = int(event.chat_id)
+        chat_id = int(getattr(event, "chat_id", 0) or 0) or sender_id
+        try:
+            await self._dispatch_message(event, sender_id, chat_id)
+        except Exception as exc:  # pragma: no cover - handler safety
+            self.log.exception("message_handler_error", error=str(exc))
+            await self._notify_error(chat_id, exc)
+
+    async def _dispatch_message(
+        self, event: Any, sender_id: int, chat_id: int
+    ) -> None:
         text = (getattr(event, "raw_text", None) or "").strip()
 
         pending = self._pending_cookie.get(sender_id)
@@ -111,14 +120,29 @@ class CommandHandlers:
         sender_id = int(getattr(event, "sender_id", 0) or 0)
         if sender_id != self.owner_id:
             return
+        chat_id = int(getattr(event, "chat_id", 0) or 0) or sender_id
         try:
-            data = event.data.decode() if isinstance(event.data, bytes) else str(event.data)
-        except Exception:
-            data = ""
-        if data.startswith("cancel:"):
-            task_id = data.split(":", 1)[1]
-            await self.store.request_cancel(task_id)
-            await self._answer(event, "已请求取消 %s" % task_id)
+            try:
+                data = event.data.decode() if isinstance(event.data, bytes) else str(event.data)
+            except Exception:
+                data = ""
+            if data.startswith("cancel:"):
+                task_id = data.split(":", 1)[1]
+                await self.store.request_cancel(task_id)
+                await self._answer(event, "已请求取消 %s" % task_id)
+        except Exception as exc:  # pragma: no cover - handler safety
+            self.log.exception("callback_handler_error", error=str(exc))
+            await self._answer(event, "处理失败")
+            await self._notify_error(chat_id, exc)
+
+    async def _notify_error(self, chat_id: int, exc: Exception) -> None:
+        if not chat_id:
+            return
+        detail = " ".join(str(exc).split())[:200] or exc.__class__.__name__
+        try:
+            await self._reply(chat_id, "处理失败: %s，请稍后重试" % detail)
+        except Exception:  # pragma: no cover - avoid cascading failure
+            self.log.warning("error_notify_failed", chat_id=chat_id)
 
     def _is_owner_private(self, event: Any, sender_id: int) -> bool:
         if not self.owner_id or sender_id != self.owner_id:
