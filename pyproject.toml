@@ -6,9 +6,9 @@ build-backend = "setuptools.build_meta"
 name = "video-bot-next"
 version = "0.1.0"
 description = "Distributed video downloader based on yt-dlp, Telegram (Telethon) and Redis"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
-    "yt-dlp>=2025.05.22",
+    "yt-dlp[curl-cffi]>=2026.12.12",
     "bgutil-ytdlp-pot-provider>=2.0.2",
     "telethon>=1.36",
     "redis>=5.0",

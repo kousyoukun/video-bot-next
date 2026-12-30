@@ -98,4 +98,14 @@ class CookieStore:
         }
 
     async def status_all(self, platforms=("youtube", "x")) -> Dict[str, Dict[str, Any]]:
-        return {p: await self.status(p) for p in platforms}
+        ordered = list(dict.fromkeys(platforms))
+        prefix = self.keys.cookies("")
+        try:
+            async for key in self.redis.scan_iter(match=prefix + "*"):
+                name = key.decode() if isinstance(key, bytes) else str(key)
+                name = name[len(prefix):] if name.startswith(prefix) else ""
+                if name and name not in ordered:
+                    ordered.append(name)
+        except Exception:
+            pass
+        return {p: await self.status(p) for p in ordered}

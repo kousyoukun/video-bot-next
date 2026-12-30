@@ -9,6 +9,7 @@ from vdl.core.validation import (  # noqa: E402
     detect_platform,
     is_private_host,
     normalize_cookie_content,
+    normalize_platform_name,
     parse_quality,
     validate_cookie_content,
     validate_download_url,
@@ -16,27 +17,51 @@ from vdl.core.validation import (  # noqa: E402
 
 
 class UrlValidationTest(unittest.TestCase):
-    def test_supported_platforms(self):
+    def test_platform_detection(self):
         self.assertEqual(detect_platform("https://www.youtube.com/watch?v=abc"), "youtube")
         self.assertEqual(detect_platform("https://youtu.be/abc"), "youtube")
         self.assertEqual(detect_platform("https://x.com/user/status/1"), "x")
         self.assertEqual(detect_platform("https://twitter.com/user/status/1"), "x")
-        self.assertIsNone(detect_platform("https://vimeo.com/123"))
+        self.assertEqual(detect_platform("https://vimeo.com/123"), "vimeo.com")
+        self.assertEqual(detect_platform("https://www.bilibili.com/video/BV1"), "bilibili.com")
+        self.assertIsNone(detect_platform("not a url"))
 
     def test_validate_url_ok(self):
         platform, error = validate_download_url("https://www.youtube.com/watch?v=abc")
         self.assertEqual(platform, "youtube")
         self.assertIsNone(error)
+        platform, error = validate_download_url("https://vimeo.com/123")
+        self.assertEqual(platform, "vimeo.com")
+        self.assertIsNone(error)
 
-    def test_reject_unsupported_and_private(self):
-        _, err = validate_download_url("https://vimeo.com/123")
-        self.assertIsNotNone(err)
+    def test_reject_private_and_invalid_scheme(self):
         _, err = validate_download_url("http://127.0.0.1/video")
         self.assertIsNotNone(err)
         _, err = validate_download_url("http://localhost/video")
         self.assertIsNotNone(err)
         _, err = validate_download_url("ftp://youtube.com/watch?v=1")
         self.assertIsNotNone(err)
+
+    def test_optional_whitelist(self):
+        _, err = validate_download_url("https://vimeo.com/123", ("youtube", "x"))
+        self.assertIsNotNone(err)
+        platform, err = validate_download_url(
+            "https://www.youtube.com/watch?v=abc", ("youtube", "x")
+        )
+        self.assertEqual(platform, "youtube")
+        self.assertIsNone(err)
+        platform, err = validate_download_url(
+            "https://player.vimeo.com/video/1", ("vimeo.com",)
+        )
+        self.assertEqual(platform, "player.vimeo.com")
+        self.assertIsNone(err)
+
+    def test_normalize_platform_name(self):
+        self.assertEqual(normalize_platform_name("YouTube"), "youtube")
+        self.assertEqual(normalize_platform_name(" https://www.BiLiBiLi.com/video "), "bilibili.com")
+        self.assertEqual(normalize_platform_name("bilibili.com."), "bilibili.com")
+        self.assertIsNone(normalize_platform_name(""))
+        self.assertIsNone(normalize_platform_name("../evil"))
 
     def test_private_host_detection(self):
         self.assertTrue(is_private_host("192.168.1.10"))

@@ -4,7 +4,11 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from vdl.config import Settings
-from vdl.core.cookies import CookieStore, cookie_missing_message
+from vdl.core.cookies import (
+    COOKIE_PLATFORM_NAMES,
+    CookieStore,
+    cookie_missing_message,
+)
 from vdl.core.keys import Keys
 from vdl.core.logging import get_logger
 from vdl.core.settings import SettingsStore
@@ -81,9 +85,10 @@ class Dispatcher:
             quality=quality,
         )
         message = "已受理任务 %s（解析中）" % task_id
-        cookie_status = await self.cookie_store.status(platform)
-        if not cookie_status.get("configured"):
-            message += "\n提示：" + cookie_missing_message(platform)
+        if platform in COOKIE_PLATFORM_NAMES:
+            cookie_status = await self.cookie_store.status(platform)
+            if not cookie_status.get("configured"):
+                message += "\n提示：" + cookie_missing_message(platform)
         return SubmitResult(
             ok=True,
             message=message,

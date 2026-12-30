@@ -1,7 +1,7 @@
 # 分布式视频下载器（video-bot-next）设计文档
 
-- 版本：v0.15
-- 日期：2026-12-27
+- 版本：v0.16-r1
+- 日期：2026-12-30
 - 状态：已实现
 
 ## 变更记录
@@ -27,6 +27,8 @@
 | v0.13 | 2026-12-26 | Cookies 失败提示修复 | Cookies 未配置或失效时明确告知用户并给出配置方法：新增 `cookie_missing` 错误分类（不可重试），X 的 `Video #N is unavailable`、`No video could be found in this tweet` 等归类为 `cookie_invalid`；提交任务时若未配置 Cookies 立即在受理消息中提示；下载失败消息区分未配置/已失效并附 `/cookies set`、`/cookies test` 配置指引；`/cookies` 与 `/cookies test` 补充配置提示；Leader 进度循环扫描历史补发 Cookies 失败通知 | 5.1、7.4、7.6、8、12、15 |
 | v0.14 | 2026-12-26 | Redis 超时兜底 | 避免 Redis 间歇性超时导致无主：Redis/节点/监控子应用统一加入共享 Docker 网络 `vdl-net`，使用 `redis://redis:6379/0`；Redis 客户端增加连接/命令超时、健康检查与有限重试，阻塞式 `XREADGROUP` 使用独立连接池；Leader 续约失败在安全宽限期内快速重试，仅 fencing 失败或宽限期耗尽才降级；follower 抢主采用指数退避抖动；选主回调后台化，Bot 启停超时且不阻塞选主；新增选主看门狗自动重建异常协程；Bot 会话按节点隔离；默认 `lease_ttl` 提升至 30s | 4.1、4.3、9、12、14、15 |
 | v0.15 | 2026-12-27 | PO Token 集成 | 降低 YouTube “Sign in to confirm you're not a bot” 触发概率：依赖新增 `bgutil-ytdlp-pot-provider>=2.0.2` 且 `yt-dlp` 最低版本提升至 `2025.05.22`；`[download]` 新增 `pot_provider_url`，配置后向 yt-dlp 传入 `youtubepot-bgutilhttp:base_url`；`docker-compose.yml` / `docker-compose.hub.yml` 内置 `bgutil-provider` 服务；探测、展开、下载与 `/cookies test` 均透传该配置 | 8、9、14、15 |
+| v0.16 | 2026-12-30 | 平台限制解除 | `yt-dlp` 最低版本提升至 `2026.12.12`（要求 Python >= 3.11）；取消仅 YouTube/X 的域名白名单，改为可选白名单 `platforms.supported`（留空允许所有 yt-dlp 支持的平台）；非 YouTube/X 平台按归一化域名标识并用于 Cookies 存储与任务记录；`/cookies set/del` 支持任意平台，`/cookies test` 支持 `[url]` 参数（非 youtube/x 必填）；提交时的未配置 Cookies 提示仅对 youtube/x 显示，其他平台在下载失败判定 Cookie 问题时提示 | 5.2、6.2、7.2、7.6、8、12、14 |
+| v0.16-r1 | 2026-12-30 | 平台适配修复 | 依赖改为 `yt-dlp[curl-cffi]>=2026.12.12`，启用浏览器 TLS 指纹模拟（impersonate）能力；部分站点提取器自动要求 impersonation，缺失 `curl_cffi` 时会返回 HTTP 403 Forbidden（如 PornHub） | 8、12、14 |
 
 ## 1. 背景与目标
 
@@ -40,7 +42,7 @@
 4. 使用 Redis 做 Leader 选举：同一时刻只有一个主节点与 Telegram Bot 交互（由单实例接收并处理 Telethon 更新，避免重复消费更新与消息编辑竞争），并负责任务入队、调度、进度回写与故障回收；Leader 同时作为 Worker 参与任务消费、下载与上传。
 5. Telegram 交互统一使用 Telethon 库（MTProto 协议），支持大文件上传、消息与频道消息编辑，不依赖 Bot API HTTP 接口。
 6. 任务至少一次执行（at-least-once），节点崩溃可自动恢复；支持重试、取消、失败死信。
-7. 第一版仅支持 YouTube 与 X（Twitter）两个平台；支持播放列表/合集（展开为多个子任务）。
+7. 支持 yt-dlp 可解析的所有平台（默认可选白名单留空不限制；v0.16 起解除仅 YouTube/X 限制）；支持播放列表/合集（展开为多个子任务）。
 8. Telegram Bot 仅服务于唯一所有者（`owner_id`）：只响应所有者的私聊消息与命令，其他用户/群/频道的消息一律静默忽略，不提供多用户体系。
 9. 所有者可通过 Bot 指令配置平台 Cookies，Cookies 存放在 Redis 中供所有节点共享使用。
 10. 超过 2GB 的视频先自动降级清晰度，降级后仍超过 2GB 则拒绝下载（下载前预检，不产生无效流量）。
@@ -182,7 +184,7 @@ stateDiagram-v2
 | `vdl:tasks:active` | set | 非终态任务 ID 集合，供 Leader 扫描 |
 | `vdl:tasks:dlq` | stream | 死信任务 |
 | `vdl:batch:{id}:children` | set | `batch` 批次父任务的所有子任务 ID |
-| `vdl:cookies:{platform}` | hash | 平台 Cookies：`content/updated_by/updated_at/size/version`，platform ∈ `youtube|x` |
+| `vdl:cookies:{platform}` | hash | 平台 Cookies：`content/updated_by/updated_at/size/version`，platform 为 `youtube`/`x` 或归一化域名（如 `bilibili.com`） |
 | `vdl:settings` | hash | 全局运行设置：`quality`（`max/2160p/1440p/1080p/720p/480p/360p`）、`updated_by`、`updated_at`、`version`；未设置时回退配置默认值 `max` |
 | `vdl:history` | zset | 历史索引，member=`task_id`，score=`finished_at`，用于分页查询与过期清理 |
 | `vdl:stats` | hash | 计数器：`tasks_total/completed/failed/canceled` 等 |
@@ -197,7 +199,7 @@ stateDiagram-v2
 | `parent_id` | 所属 `batch` 父任务 ID（`item` 必填） |
 | `index` / `total_items` | 在批次中的序号（从 1 开始）/ 批次条目总数 |
 | `url` | 原始链接（子任务为条目链接） |
-| `platform` | `youtube` / `x`，用于选择 Cookies 与平台适配 |
+| `platform` | `youtube` / `x` 或归一化域名（如 `vimeo.com`），用于选择 Cookies 与平台适配 |
 | `chat_id` / `message_id` | `chat_id` 为请求来源会话；`message_id` 为 Bot 回复的进度消息 ID（不是用户提交消息 ID），用于后续编辑（`batch` 持有批次消息，`item` 共享父任务消息） |
 | `channel_id` | 归档目标频道（固定配置值，记录用于审计） |
 | `user_id` | 发起者 `user_id`（单所有者模式下恒为 `owner_id`，用于审计） |
@@ -275,7 +277,7 @@ stateDiagram-v2
 
 1. 解析消息：命令 `/dl <url>` 或直接发送含链接的文本。
 2. 鉴权：仅当消息来自 `owner_id` 且为私聊时受理；其他用户、群组、频道的消息静默忽略（不回复、不记录任务），仅可记 debug 日志。
-3. URL 校验：仅 `http/https`，禁止内网地址（解析后校验 IP）；按域名判定平台，仅接受 YouTube（`youtube.com`、`youtu.be`、`m.youtube.com`）与 X（`x.com`、`twitter.com`、`t.co` 展开后的目标域名）域名，其余直接拒绝并提示仅支持 YouTube/X。
+3. URL 校验：仅 `http/https`，禁止内网/回环地址（解析后校验 IP）；按域名判定平台（YouTube/X 保留专用标识，其余归一为去 `www.` 的域名）；`platforms.supported` 为空时允许任意公网 URL，非空时按平台名/域名前缀白名单过滤。
 4. 去重（可选）：同一 `url` 存在非终态任务时，直接返回已有任务 ID。
 5. 创建 `batch` 批次父任务（`status=expanding`），入 `active` 并 `XADD vdl:tasks:stream`；不在受理阶段区分单视频与播放列表，统一由 Worker 预检展开（单视频展开为 1 个条目，播放列表/合集/多视频帖子展开为多个条目）。
 6. 回复受理消息（任务 ID + "解析中"），记录 `chat_id/message_id` 用于后续进度编辑。
@@ -363,9 +365,9 @@ stateDiagram-v2
 | `/history [页码]` | 查看历史记录，默认最近 30 天，按完成时间倒序，每页 10 条 |
 | `/queue` | 当前排队与执行中任务概览 |
 | `/cookies` | 查看各平台 Cookies 配置状态（平台、更新时间、大小、版本，内容脱敏） |
-| `/cookies set <youtube\|x>` | 进入 Cookies 配置会话：Bot 提示后，所有者在下一条消息发送 Cookies 文件（推荐，Netscape 格式）或文本 |
-| `/cookies del <youtube\|x>` | 删除指定平台 Cookies |
-| `/cookies test <youtube\|x>` | 用当前 Cookies 做一次轻量探测（不下载），返回是否可用 |
+| `/cookies set <平台>` | 进入 Cookies 配置会话（平台可为任意平台名/域名）：Bot 提示后，所有者在下一条消息发送 Cookies 文件（推荐，Netscape 格式）或文本 |
+| `/cookies del <平台>` | 删除指定平台 Cookies |
+| `/cookies test <平台> [url]` | 用当前 Cookies 做一次轻量探测（不下载），返回是否可用；非 youtube/x 需提供具体 `url` |
 | `/quality` | 查看当前清晰度设置（默认 `max`，即平台最大清晰度） |
 | `/quality set <max\|2160p\|1440p\|1080p\|720p\|480p\|360p>` | 设置清晰度上限，立即对新任务生效；超过 2GB 时仍会自动降级 |
 | `/nodes` | 节点列表、角色、心跳、并发 |
@@ -407,16 +409,16 @@ stateDiagram-v2
 
 ### 7.6 Cookies 配置与管理
 
-- **存储**：`vdl:cookies:{platform}`（`platform` ∈ `youtube` / `x`），字段见 5.2；Redis 单机 + AOF 持久化，所有 Worker 共享同一份配置。
+- **存储**：`vdl:cookies:{platform}`（`platform` 为 `youtube`/`x` 或归一化域名），字段见 5.2；Redis 单机 + AOF 持久化，所有 Worker 共享同一份配置。
 - **配置流程**（仅所有者）：
-  1. 所有者发送 `/cookies set youtube`（或 `x`），Leader 在内存中记录所有者的待配置会话（TTL 5 分钟，绑定 `owner_id` 与私聊 `chat_id`，超时/发其他命令即取消）。
+  1. 所有者发送 `/cookies set <平台>`（如 `youtube`、`x`、`bilibili.com`），Leader 在内存中记录所有者的待配置会话（TTL 5 分钟，绑定 `owner_id` 与私聊 `chat_id`，超时/发其他命令即取消）。
   2. 所有者在下一条消息发送 Cookies：优先以文件方式发送（Netscape 格式 `cookies.txt`，支持 Telethon 文档事件）；也支持直接粘贴文本（受单条消息长度限制）。
   3. Leader 校验：非空、大小 ≤ `cookies.max_size`（默认 512KB）、至少存在一行合法的 7 列制表符分隔数据行（仅有 Netscape 头不算合法）；若导出文件以空格分隔 7 列，保存前自动转换为制表符分隔（CookieStore 统一归一化）；校验失败回复原因并允许重试。
   4. 校验通过后 Lua 原子写入 Hash：`content`、`updated_by`、`updated_at`、`size`、`version = 旧版本 + 1`；回复成功消息（版本号与时间），不回复 Cookies 内容。
-- **查询与删除**：`/cookies` 展示各平台状态（未配置/已配置、更新时间、更新人、大小、版本）；`/cookies del youtube` 删除对应 Key，后续任务无 Cookies 执行。
-- **测试**：`/cookies test youtube` 由 Leader 用当前 Cookies 调用 yt-dlp 轻量探测（如 `extract_info(download=False)`，不入队、不下载），返回可用/失效/网络错误；仅作人工验证，不修改任务状态。
+- **查询与删除**：`/cookies` 展示各平台状态（默认列出 youtube/x，并自动补充 Redis 中已配置的其他平台；未配置/已配置、更新时间、更新人、大小、版本）；`/cookies del <平台>` 删除对应 Key，后续任务无 Cookies 执行。
+- **测试**：`/cookies test <平台> [url]` 由 Leader 用当前 Cookies 调用 yt-dlp 轻量探测（如 `extract_info(download=False)`，不入队、不下载），返回可用/失效/网络错误；youtube/x 不传 `url` 使用内置探测地址，其他平台必须提供具体 `url`；仅作人工验证，不修改任务状态。
 - **Worker 使用**：任务认领后读取对应平台 Cookies 最新内容，写入 `downloads/{task_id}/cookies.txt`（权限 600），作为 yt-dlp `cookiefile` 参数；记录 `cookie_version`；任务结束随临时目录删除。Cookies 热更新即时生效于下一个新任务，运行中任务沿用启动时版本。
-- **缺失/失效处理**：未配置 Cookies 时仍尝试下载公开内容，但提交任务时在受理消息中提示未配置及配置方法；若因登录/权限失败，按是否已配置 Cookies 归类为 `cookie_missing`（未配置）或 `cookie_invalid`（已配置但失效），均为不可重试，直接 `failed`；错误消息明确告知未配置/已失效，并给出 `/cookies set <platform>` 与 `/cookies test <platform>` 配置方法。Leader 进度循环会扫描最近历史，确保任务已离开 active 集合时也能把 Cookies 失败通知编辑/发送给用户。`/cookies test` 失败时同样返回配置方法。
+- **缺失/失效处理**：未配置 Cookies 时仍尝试下载公开内容；提交任务时仅对 youtube/x 在受理消息中提示未配置及配置方法，其他平台不主动提示；若因登录/权限失败，按是否已配置 Cookies 归类为 `cookie_missing`（未配置）或 `cookie_invalid`（已配置但失效），均为不可重试，直接 `failed`；错误消息明确告知未配置/已失效，并给出 `/cookies set <platform>` 与 `/cookies test <platform>` 配置方法。Leader 进度循环会扫描最近历史，确保任务已离开 active 集合时也能把 Cookies 失败通知编辑/发送给用户。`/cookies test` 失败时同样返回配置方法。
 - **安全**：Cookies 内容不写日志、不进入错误消息、不在 `/cookies` 状态中明文展示；仅所有者可读写；Redis 仅内网可达并要求认证。
 
 ### 7.7 清晰度设置
@@ -432,7 +434,8 @@ stateDiagram-v2
 ## 8. 下载器（yt-dlp）封装
 
 - 使用 yt-dlp Python API：`YoutubeDL(params)` + `progress_hooks`，避免子进程解析输出。
-- **支持平台（v1）**：仅 YouTube 与 X。提交阶段按域名判定平台并拒绝其他站点；yt-dlp 参数中限制提取器（使用 yt-dlp 的提取器白名单能力或按平台显式选择，禁用 `generic` 等无关提取器，具体参数名以锁定的 yt-dlp 版本为准），避免任意站点解析。
+- **支持平台**：支持 yt-dlp 可解析的所有平台。提交阶段仅校验 http/https 与非内网地址，不再默认限制域名；`platforms.supported` 留空允许所有平台，非空时作为平台名/域名白名单过滤；yt-dlp 默认提取器（含 `generic`）可用，不支持的站点仍归类为 `unsupported`。
+- **浏览器模拟**：依赖 `yt-dlp[curl-cffi]` 安装兼容版 `curl_cffi`，使提取器可通过 `impersonate` 模拟浏览器 TLS 指纹；部分站点提取器会自动启用 impersonation，缺少 `curl_cffi` 时会返回 HTTP 403 Forbidden。
 - **默认参数**：
   - `outtmpl`: `downloads/{task_id}/%(title).100s [%(id)s].%(ext)s`
   - `format`: 默认 `bv*+ba/b`（平台可选最高画质，需要 ffmpeg 合并）；设置清晰度上限时追加高度过滤（如 `[height<=1080]`）并按候选列表逐个尝试
@@ -494,7 +497,7 @@ channel_id = "-100xxxxxxxxxx"           # 固定归档频道（必填，Bot 需�
 proxy = ""                              # 可选：socks5://host:port，MTProto 连接代理
 
 [platforms]
-supported = ["youtube", "x"]            # v1 仅支持这两个平台
+supported = []                          # 留空=允许 yt-dlp 支持的所有平台；可填平台名或域名白名单
 max_playlist_items = 50                 # 播放列表展开条目上限
 
 [download]
@@ -607,7 +610,7 @@ video-bot-next/
 ## 12. 安全设计
 
 - **访问控制（单所有者）**：Bot 只服务 `owner_id`；事件处理器入口统一校验 `sender_id == owner_id` 且为私聊，其余来源静默忽略。无多用户、无群组、无角色分级，所有命令均对所有者开放。
-- **输入校验**：仅 http/https；URL 解析后拒绝私有/回环/链路本地地址；平台域名白名单（仅 YouTube 与 X），yt-dlp 禁用无关提取器；限制 URL 长度与任务队列长度（防刷）。
+- **输入校验**：仅 http/https；URL 解析后拒绝私有/回环/链路本地地址；`platforms.supported` 可选白名单（默认留空允许所有平台，可按需收紧）；限制 URL 长度与任务队列长度（防刷）。注意仅校验初始 URL 主机，公网 URL 重定向至内网地址的 SSRF 风险未做 DNS/重定向级拦截。
 - **Cookies 安全**：仅所有者可通过 Bot 写入；内容不写日志、不进入错误消息、不在状态查询中明文展示；Worker 落盘的临时 `cookies.txt` 权限 600 并随任务目录删除；Redis 单机独立部署并开启密码认证，对外暴露端口时需通过防火墙/安全组限制来源，避免直接暴露公网，宿主机数据卷权限受限。
 - **凭据管理**：`api_id`、`api_hash`、Bot Token、Redis 密码仅环境变量/密钥注入；Telethon session 文件落盘在受控目录（权限 600），不随镜像分发；日志脱敏（不打印 Token/hash、Cookies、URL 中的敏感查询参数）。
 - **Redis 防护**：仅 Compose 内部网络可达，开启密码认证；不映射公网端口；持久化卷仅运维可访问。

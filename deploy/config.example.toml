@@ -28,7 +28,7 @@ channel_id = "-100xxxxxxxxxx"           # 固定归档频道（必填，Bot 需�
 proxy = ""                              # 可选：socks5://host:port，MTProto 连接代理
 
 [platforms]
-supported = ["youtube", "x"]            # v1 仅支持这两个平台
+supported = []                          # 留空=允许 yt-dlp 支持的所有平台；可填平台名或域名白名单
 max_playlist_items = 50                 # 播放列表展开条目上限
 
 [download]

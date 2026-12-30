@@ -19,7 +19,7 @@
 - **多节点分布式部署**：所有节点同构，均具备下载与上传能力；通过 Redis 租约选举 Leader，Leader 故障后自动切换，不中断 Worker 运行时。
 - **Telegram 单所有者模式**：Bot 仅响应配置的 `owner_id` 私聊消息与按钮回调，其他用户/群消息静默忽略。
 - **固定频道归档**：所有下载成品统一上传到配置的归档频道，上传成功后立即删除本地文件。
-- **支持平台**：v1 仅支持 YouTube 与 X（Twitter），基于域名白名单校验并限制 yt-dlp 提取器。
+- **支持平台**：支持所有 yt-dlp 可解析的平台；默认不限制平台（`platforms.supported` 留空），可按平台名/域名配置可选白名单；提交阶段仍拦截内网/回环地址与非 http/https 链接。
 - **播放列表 / 合集**：统一任务模型，播放列表自动展开为子任务并并行调度，支持部分成功汇总；条目上限默认 50。
 - **清晰度控制**：默认使用平台最大清晰度，可通过 `/quality set` 设置上限；超过 2GB 时自动逐级降级，所有候选均超限或降级次数耗尽则拒绝下载。
 - **Cookies 管理**：通过 Bot 指令配置各平台 Netscape 格式 Cookies，保存在 Redis 中并支持热更新、删除与探测；自动将空格分隔行转换为制表符格式。
@@ -101,7 +101,7 @@ video-bot-next/
   - 归档频道 ID（形如 `-100xxxxxxxxxx`）：Bot 必须已加入该频道并具备发消息权限（建议设为管理员）
 - 服务器可访问 Telegram 与 YouTube / X（必要时配置代理）
 
-> 容器镜像已内置 `ffmpeg`（含 `ffprobe`）与 `Deno`；新版 yt-dlp 解析 YouTube 需要 JS 运行时与 EJS 挑战求解组件，运行时首次使用会拉取并缓存求解组件。
+> 容器镜像已内置 `ffmpeg`（含 `ffprobe`）与 `Deno`；新版 yt-dlp 解析 YouTube 需要 JS 运行时与 EJS 挑战求解组件，运行时首次使用会拉取并缓存求解组件。镜像同时安装 `yt-dlp[curl-cffi]`，为部分站点提供浏览器 TLS 指纹模拟（impersonation），避免因缺少 `curl_cffi` 被站点返回 403。
 
 > YouTube 对部分出口 IP / 客户端会触发 “Sign in to confirm you're not a bot”。项目镜像已内置 BgUtils PO Token 插件，`docker-compose.yml` / `docker-compose.hub.yml` 内置 `bgutil-provider` 服务（PO Token 生成服务），节点通过 `[download].pot_provider_url` 访问它。PO Token 不能绕过基于 IP 的登录限制，仍可能需要在 Bot 中配置 YouTube Cookies。
 
@@ -274,13 +274,13 @@ curl -sS http://127.0.0.1:8080/healthz
 
 ### 7. 初始化 Cookies（首次下载前）
 
-部分 YouTube / X 内容需要登录态。在 Telegram 中私聊 Bot（必须是 `owner_id` 对应账号）：
+部分平台内容需要登录态。在 Telegram 中私聊 Bot（必须是 `owner_id` 对应账号）：
 
-1. 发送 `/cookies set youtube` 或 `/cookies set x`
+1. 发送 `/cookies set <平台>`（如 `/cookies set youtube`、`/cookies set x`；其他平台请使用域名，如 `/cookies set bilibili.com`）
 2. 按提示上传 Netscape 格式的 `cookies.txt` 文件（制表符分隔的 7 列；空格分隔会自动转换）
-3. 发送 `/cookies test youtube` 或 `/cookies test x` 验证可用性
+3. 发送 `/cookies test <平台>` 验证可用性；非 youtube/x 平台需附带具体链接：`/cookies test <平台> <url>`
 
-Cookies 保存在 Redis 的 `vdl:cookies:{platform}`，更新后对新任务立即生效，无需重启节点。未配置或失效时，Bot 会在受理消息或失败消息中提示配置方法。
+Cookies 保存在 Redis 的 `vdl:cookies:{platform}`，更新后对新任务立即生效，无需重启节点。YouTube/X 未配置时会在受理消息中提示；任意平台下载失败被判定为 Cookie 问题时，失败消息会附带配置指引。
 
 ## Bot 使用说明
 
@@ -296,9 +296,9 @@ Bot 仅响应所有者的私聊消息。可用命令：
 | `/quality` | 查看当前清晰度设置 |
 | `/quality set <max\|2160p\|1440p\|1080p\|720p\|480p\|360p>` | 设置清晰度上限 |
 | `/cookies` | 查看各平台 Cookies 状态 |
-| `/cookies set <youtube\|x>` | 配置平台 Cookies |
-| `/cookies del <youtube\|x>` | 删除平台 Cookies |
-| `/cookies test <youtube\|x>` | 轻量探测 Cookies 是否可用 |
+| `/cookies set <平台>` | 配置平台 Cookies（支持任意平台名/域名） |
+| `/cookies del <平台>` | 删除平台 Cookies |
+| `/cookies test <平台> [url]` | 轻量探测 Cookies 是否可用（非 youtube/x 需提供 url） |
 | `/nodes` | 查看节点列表与心跳 |
 | `/stats` | 查看统计信息 |
 | `/leader` | 查看 Leader、任期与续约时间 |
@@ -315,7 +315,7 @@ Bot 仅响应所有者的私聊消息。可用命令：
 | `[redis]` | key 前缀、连接/命令超时、重试次数与连接池（地址与密码通过 `VDL_REDIS_URL`、`VDL_REDIS_PASSWORD` 注入） |
 | `[leader]` | Leader 租约 TTL、正常续约间隔、异常快速重试间隔、宽限缓冲与回收间隔 |
 | `[telegram]` | session 目录、归档频道、MTProto 代理（凭据与所有者通过 `.env` 注入） |
-| `[platforms]` | 支持平台与播放列表展开上限 |
+| `[platforms]` | 可选平台白名单（留空=允许所有 yt-dlp 支持的平台）与播放列表展开上限 |
 | `[download]` | 默认清晰度、2GB 上限、最大降级次数、下载代理、PO Token provider 地址 |
 | `[cookies]` | Cookies 内容大小上限（默认 512K） |
 | `[history]` | 历史保留天数（默认 30） |
@@ -323,7 +323,7 @@ Bot 仅响应所有者的私聊消息。可用命令：
 
 ## 本地开发与测试
 
-要求 Python >= 3.10、Redis、ffmpeg、ffprobe、Deno（用于 yt-dlp 解析 YouTube）。
+要求 Python >= 3.11、Redis、ffmpeg、ffprobe、Deno（用于 yt-dlp 解析 YouTube）。
 
 ```bash
 python3 -m venv .venv
@@ -345,7 +345,7 @@ PYTHONPATH=src python -m vdl --config /path/to/config.toml
 ## 运行限制与注意事项
 
 - 仅支持配置的单一所有者私聊，不支持多用户或群聊。
-- 仅支持 YouTube 与 X；归档频道固定为一个。
+- 支持所有 yt-dlp 可解析的平台；归档频道固定为一个。平台适配依赖 yt-dlp 版本，需随镜像升级跟进。
 - 单文件上传上限 2GB；默认最大清晰度超过 2GB 时会尝试降级，所有候选均超限则拒绝下载。
 - 下载文件在上传成功后立即删除；超过 2GB 的部分文件也会立即删除，不保留本地副本。
 - Cookies 以明文保存在 Redis 中；Redis 独立部署并对外暴露端口时，请设置强密码并通过防火墙/安全组限制访问来源，避免直接暴露公网。

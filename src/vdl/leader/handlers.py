@@ -19,7 +19,12 @@ from vdl.core.logging import get_logger
 from vdl.core.models import TaskKind, TaskRecord, TaskStatus
 from vdl.core.settings import SettingsStore
 from vdl.core.task_store import TaskStore
-from vdl.core.validation import QUALITY_PRESETS, normalize_cookie_content, parse_quality
+from vdl.core.validation import (
+    QUALITY_PRESETS,
+    normalize_cookie_content,
+    normalize_platform_name,
+    parse_quality,
+)
 from vdl.leader.dispatcher import Dispatcher
 from vdl.leader.progress import format_task_text
 from vdl.node.election import LeaderElector
@@ -38,9 +43,9 @@ HELP_TEXT = (
     "/quality 查看清晰度设置\n"
     "/quality set <max|2160p|1440p|1080p|720p|480p|360p> 设置清晰度上限\n"
     "/cookies 查看 Cookies 状态\n"
-    "/cookies set <youtube|x> 配置 Cookies\n"
-    "/cookies del <youtube|x> 删除 Cookies\n"
-    "/cookies test <youtube|x> 探测 Cookies 是否可用\n"
+    "/cookies set <平台> 配置 Cookies（如 youtube / x / bilibili.com，其他平台用域名）\n"
+    "/cookies del <平台> 删除 Cookies\n"
+    "/cookies test <平台> [url] 探测 Cookies 是否可用（非 youtube/x 需提供 url）\n"
     "/nodes 查看节点\n"
     "/stats 查看统计\n"
     "/leader 查看 Leader 信息"
@@ -313,12 +318,14 @@ class CommandHandlers:
             await self._reply(chat_id, "\n".join(lines))
             return
         action = args[0].lower()
-        platform = args[1].lower() if len(args) > 1 else ""
+        platform = normalize_platform_name(args[1]) if len(args) > 1 else None
         if action not in ("set", "del", "test"):
-            await self._reply(chat_id, "用法: /cookies [set|del|test] <youtube|x>")
+            await self._reply(chat_id, "用法: /cookies [set|del|test] <平台> [url]")
             return
-        if platform not in ("youtube", "x"):
-            await self._reply(chat_id, "平台仅支持 youtube 或 x")
+        if not platform:
+            await self._reply(
+                chat_id, "平台参数非法，示例: /cookies set youtube 或 /cookies set bilibili.com"
+            )
             return
         if action == "set":
             self._pending_cookie[sender_id] = (platform, time.time() + 300)
@@ -334,7 +341,8 @@ class CommandHandlers:
                 "已删除 %s 的 Cookies" % platform if deleted else "该平台未配置 Cookies",
             )
         else:
-            await self._test_cookie(chat_id, platform)
+            probe_url = args[2] if len(args) > 2 else ""
+            await self._test_cookie(chat_id, platform, probe_url)
 
     async def _save_cookie(self, event: Any, chat_id: int, platform: str) -> None:
         sender_id = int(getattr(event, "sender_id", 0) or 0)
@@ -368,7 +376,7 @@ class CommandHandlers:
             "已保存 %s Cookies（版本 %d）%s，新任务生效" % (platform, version, note),
         )
 
-    async def _test_cookie(self, chat_id: int, platform: str) -> None:
+    async def _test_cookie(self, chat_id: int, platform: str, probe_url: str = "") -> None:
         content = await self.cookie_store.get(platform)
         if not content:
             await self._reply(chat_id, cookie_missing_message(platform))
@@ -386,6 +394,7 @@ class CommandHandlers:
                     cookies_path=tmp_path,
                     proxy=self.config.download.proxy,
                     pot_provider_url=self.config.download.pot_provider_url,
+                    probe_url=probe_url,
                 ),
             )
             if ok:

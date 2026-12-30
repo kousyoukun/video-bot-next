@@ -69,7 +69,8 @@ class TelegramConfig(BaseModel):
 
 
 class PlatformsConfig(BaseModel):
-    supported: List[str] = Field(default_factory=lambda: ["youtube", "x"])
+    # 可选白名单；留空表示允许 yt-dlp 支持的所有平台
+    supported: List[str] = Field(default_factory=list)
     max_playlist_items: int = 50
 
 

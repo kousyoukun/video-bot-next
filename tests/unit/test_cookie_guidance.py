@@ -12,6 +12,7 @@ from vdl.core.cookies import (  # noqa: E402
     cookie_missing_message,
     is_cookie_error,
 )
+from vdl.core.cookies import CookieStore  # noqa: E402
 from vdl.core.keys import Keys  # noqa: E402
 from vdl.core.models import (  # noqa: E402
     ErrorCode,
@@ -176,7 +177,7 @@ class ConsumerCookieFailureTest(unittest.TestCase):
 
 
 class DispatcherCookieHintTest(unittest.TestCase):
-    def test_submit_without_cookies_includes_setup_hint(self):
+    def _dispatcher(self, configured=False):
         class SubmitStore:
             async def find_active_by_url(self, url):
                 return None
@@ -191,14 +192,17 @@ class DispatcherCookieHintTest(unittest.TestCase):
             async def get_quality(self):
                 return "max"
 
-        dispatcher = Dispatcher(
+        return Dispatcher(
             redis=None,
             keys=Keys("vdl:"),
             store=SubmitStore(),
             settings_store=SettingsStore(),
-            cookie_store=FakeCookieStore(False),
+            cookie_store=FakeCookieStore(configured),
             config=Settings(),
         )
+
+    def test_submit_without_cookies_includes_setup_hint(self):
+        dispatcher = self._dispatcher(False)
         result = asyncio.run(
             dispatcher.submit(
                 url="https://x.com/user/status/123/video/1",
@@ -210,6 +214,45 @@ class DispatcherCookieHintTest(unittest.TestCase):
         self.assertTrue(result.ok)
         self.assertIn("未配置 X Cookies", result.message)
         self.assertIn("/cookies set x", result.message)
+
+    def test_submit_third_party_platform_has_no_cookie_hint(self):
+        dispatcher = self._dispatcher(False)
+        result = asyncio.run(
+            dispatcher.submit(
+                url="https://vimeo.com/123",
+                chat_id="100",
+                message_id="",
+                user_id="100",
+            )
+        )
+        self.assertTrue(result.ok)
+        self.assertNotIn("Cookies", result.message)
+
+
+class ThirdPartyCookieSupportTest(unittest.TestCase):
+    def test_missing_probe_url_for_third_party(self):
+        from vdl.worker.downloader import test_cookies
+
+        ok, message = test_cookies("bilibili.com")
+        self.assertFalse(ok)
+        self.assertIn("/cookies test bilibili.com", message)
+
+    def test_cookie_store_status_all_lists_configured_platforms(self):
+        class ScanRedis:
+            async def scan_iter(self, match):
+                yield b"vdl:cookies:youtube"
+                yield b"vdl:cookies:bilibili.com"
+
+            async def hgetall(self, key):
+                if key == "vdl:cookies:bilibili.com":
+                    return {b"version": b"2", b"size": b"10"}
+                return {}
+
+        store = CookieStore(ScanRedis(), Keys("vdl:"), 1024)
+        statuses = asyncio.run(store.status_all())
+        self.assertEqual(list(statuses.keys()), ["youtube", "x", "bilibili.com"])
+        self.assertTrue(statuses["bilibili.com"]["configured"])
+        self.assertEqual(statuses["bilibili.com"]["version"], 2)
 
 
 class ProgressCookieNotificationTest(unittest.TestCase):

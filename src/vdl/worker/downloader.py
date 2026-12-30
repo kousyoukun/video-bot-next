@@ -440,15 +440,16 @@ def test_cookies(
     cookies_path: Optional[str] = None,
     proxy: Optional[str] = None,
     pot_provider_url: Optional[str] = None,
+    probe_url: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Best-effort lightweight cookie probe (no download)."""
     probe_urls = {
         "youtube": "https://www.youtube.com/watch?v=BaW_jenozKc",
         "x": "https://x.com/x",
     }
-    url = probe_urls.get(platform)
+    url = (probe_url or "").strip() or probe_urls.get(platform)
     if not url:
-        return False, "unsupported platform"
+        return False, "该平台需提供探测链接: /cookies test %s <url>" % platform
     try:
         probe(
             url,

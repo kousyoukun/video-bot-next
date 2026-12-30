@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import Optional, Tuple
+import re
+from typing import Iterable, Optional, Tuple
 from urllib.parse import urlparse
 
 YOUTUBE_DOMAINS = {"youtube.com", "youtu.be", "m.youtube.com"}
 X_DOMAINS = {"x.com", "twitter.com", "mobile.twitter.com", "t.co"}
+
+_PLATFORM_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 QUALITY_PRESETS = ("max", "2160p", "1440p", "1080p", "720p", "480p", "360p")
 
@@ -18,7 +21,7 @@ def _normalise_host(host: str) -> str:
 
 
 def detect_platform(url: str) -> Optional[str]:
-    """Return 'youtube' / 'x' for supported hosts, otherwise None."""
+    """Return 'youtube' / 'x' for known hosts, otherwise the normalised hostname."""
     try:
         parsed = urlparse(url)
     except ValueError:
@@ -28,7 +31,23 @@ def detect_platform(url: str) -> Optional[str]:
         return "youtube"
     if host in X_DOMAINS:
         return "x"
-    return None
+    return host or None
+
+
+def normalize_platform_name(value: str) -> Optional[str]:
+    """Normalise a user-supplied platform name or URL to a safe Redis key token."""
+    text = (value or "").strip().lower()
+    if not text:
+        return None
+    if "://" in text:
+        try:
+            text = urlparse(text).hostname or ""
+        except ValueError:
+            return None
+    text = _normalise_host(text).rstrip(".")
+    if not text or not _PLATFORM_RE.match(text):
+        return None
+    return text
 
 
 def is_private_host(host: str) -> bool:
@@ -51,10 +70,25 @@ def is_private_host(host: str) -> bool:
     )
 
 
+def _platform_allowed(
+    platform: str, host: str, supported: Iterable[str]
+) -> bool:
+    for item in supported:
+        allowed = _normalise_host(str(item))
+        if not allowed:
+            continue
+        if platform == allowed or host == allowed or host.endswith("." + allowed):
+            return True
+    return False
+
+
 def validate_download_url(
-    url: str, supported: Tuple[str, ...] = ("youtube", "x")
+    url: str, supported: Iterable[str] = ()
 ) -> Tuple[Optional[str], Optional[str]]:
-    """Validate a submitted URL. Returns (platform, error_message)."""
+    """Validate a submitted URL. Returns (platform, error_message).
+
+    An empty ``supported`` whitelist allows any public host supported by yt-dlp.
+    """
     text = (url or "").strip()
     if not text or len(text) > 2048:
         return None, "链接为空或过长"
@@ -70,8 +104,11 @@ def validate_download_url(
     if is_private_host(host):
         return None, "禁止访问内网或本地地址"
     platform = detect_platform(text)
-    if not platform or platform not in supported:
-        return None, "仅支持 YouTube 与 X 链接"
+    if not platform:
+        return None, "无法识别链接平台"
+    whitelist = tuple(supported or ())
+    if whitelist and not _platform_allowed(platform, _normalise_host(host), whitelist):
+        return None, "当前配置不支持该平台（%s）" % platform
     return platform, None
 
 
