@@ -8,9 +8,7 @@ version = "0.1.0"
 description = "Distributed video downloader based on yt-dlp, Telegram (Telethon) and Redis"
 requires-python = ">=3.11"
 dependencies = [
-    # armv7 无 curl_cffi 预编译 wheel 且监控镜像不需要，跳过 curl-cffi 额外项
-    "yt-dlp[curl-cffi]>=2026.12.12; platform_machine != 'armv7l'",
-    "yt-dlp>=2026.12.12; platform_machine == 'armv7l'",
+    "yt-dlp[curl-cffi]>=2026.12.12",
     "bgutil-ytdlp-pot-provider>=2.0.2",
     "telethon>=1.36",
     "redis>=5.0",
