@@ -1,6 +1,6 @@
 # 分布式视频下载器（video-bot-next）设计文档
 
-- 版本：v0.16-r1
+- 版本：v0.16-r2
 - 日期：2026-12-30
 - 状态：已实现
 
@@ -29,6 +29,7 @@
 | v0.15 | 2026-12-27 | PO Token 集成 | 降低 YouTube “Sign in to confirm you're not a bot” 触发概率：依赖新增 `bgutil-ytdlp-pot-provider>=2.0.2` 且 `yt-dlp` 最低版本提升至 `2025.05.22`；`[download]` 新增 `pot_provider_url`，配置后向 yt-dlp 传入 `youtubepot-bgutilhttp:base_url`；`docker-compose.yml` / `docker-compose.hub.yml` 内置 `bgutil-provider` 服务；探测、展开、下载与 `/cookies test` 均透传该配置 | 8、9、14、15 |
 | v0.16 | 2026-12-30 | 平台限制解除 | `yt-dlp` 最低版本提升至 `2026.12.12`（要求 Python >= 3.11）；取消仅 YouTube/X 的域名白名单，改为可选白名单 `platforms.supported`（留空允许所有 yt-dlp 支持的平台）；非 YouTube/X 平台按归一化域名标识并用于 Cookies 存储与任务记录；`/cookies set/del` 支持任意平台，`/cookies test` 支持 `[url]` 参数（非 youtube/x 必填）；提交时的未配置 Cookies 提示仅对 youtube/x 显示，其他平台在下载失败判定 Cookie 问题时提示 | 5.2、6.2、7.2、7.6、8、12、14 |
 | v0.16-r1 | 2026-12-30 | 平台适配修复 | 依赖改为 `yt-dlp[curl-cffi]>=2026.12.12`，启用浏览器 TLS 指纹模拟（impersonate）能力；部分站点提取器自动要求 impersonation，缺失 `curl_cffi` 时会返回 HTTP 403 Forbidden（如 PornHub） | 8、12、14 |
+| v0.16-r2 | 2026-12-30 | 构建兼容修复 | `curl-cffi` 额外依赖增加平台条件 `platform_machine != 'armv7l'`，解决监控镜像 `linux/arm/v7` 构建时 `cffi` 无预编译 wheel 导致编译失败；armv7 仅安装基础 `yt-dlp`（节点镜像仅构建 amd64/arm64，不受影响） | 14 |
 
 ## 1. 背景与目标
 
