@@ -11,6 +11,7 @@ dependencies = [
     "yt-dlp[curl-cffi]>=2026.12.12",
     "bgutil-ytdlp-pot-provider>=2.0.2",
     "telethon>=1.36",
+    "cryptg>=0.4",
     "redis>=5.0",
     "pydantic>=2.5",
     "tomli>=2.0; python_version < '3.11'",
