@@ -27,6 +27,10 @@ session_dir = "/data/sessions"          # Telethon SQLite session 存放目录
 channel_id = "-100xxxxxxxxxx"           # 固定归档频道（必填，Bot 需为频道管理员）
 proxy = ""                              # 可选：socks5://host:port，MTProto 连接代理
 
+[feishu]
+enabled = false                         # 是否启用飞书机器人（仅 Leader 节点建立长连接）
+# app_id、app_secret、admin_open_id 由环境变量 VDL_FEISHU_* 注入，不在配置文件中填写
+
 [platforms]
 supported = []                          # 留空=允许 yt-dlp 支持的所有平台；可填平台名或域名白名单
 max_playlist_items = 50                 # 播放列表展开条目上限

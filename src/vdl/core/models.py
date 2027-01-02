@@ -67,6 +67,7 @@ class TaskRecord:
     message_id: str = ""
     channel_id: str = ""
     user_id: str = ""
+    source: str = "telegram"
     status: str = TaskStatus.QUEUED.value
     attempts: int = 0
     max_attempts: int = 3
@@ -113,6 +114,7 @@ class TaskRecord:
             message_id=data.get("message_id", ""),
             channel_id=data.get("channel_id", ""),
             user_id=data.get("user_id", ""),
+            source=data.get("source", "telegram") or "telegram",
             status=data.get("status", TaskStatus.QUEUED.value),
             attempts=_int("attempts"),
             max_attempts=_int("max_attempts", 3),

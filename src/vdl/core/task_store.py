@@ -53,6 +53,7 @@ class TaskStore:
         user_id: str,
         quality_requested: str = "",
         term: str = "",
+        source: str = "telegram",
     ) -> str:
         task_id = _new_task_id()
         now = str(int(time.time()))
@@ -65,6 +66,7 @@ class TaskStore:
             "message_id": str(message_id),
             "channel_id": str(channel_id),
             "user_id": str(user_id),
+            "source": str(source or "telegram"),
             "status": TaskStatus.EXPANDING.value,
             "attempts": "0",
             "max_attempts": str(self.max_attempts),
@@ -108,6 +110,7 @@ class TaskStore:
                 "message_id": parent.message_id,
                 "channel_id": parent.channel_id,
                 "user_id": parent.user_id,
+                "source": parent.source or "telegram",
                 "status": TaskStatus.QUEUED.value,
                 "attempts": "0",
                 "max_attempts": str(parent.max_attempts or self.max_attempts),

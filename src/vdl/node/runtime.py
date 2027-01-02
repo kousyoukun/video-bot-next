@@ -18,7 +18,12 @@ from vdl.core.settings import SettingsStore
 from vdl.core.task_store import TaskStore
 from vdl.leader.bot import TelegramBot
 from vdl.leader.dispatcher import Dispatcher
+from vdl.leader.feishu.api import FeishuApi
+from vdl.leader.feishu.bot import FeishuBot
+from vdl.leader.feishu.handlers import FeishuHandlers
+from vdl.leader.feishu.notifier import FeishuNotifier
 from vdl.leader.handlers import CommandHandlers
+from vdl.leader.notifier import NotifierRouter, TelegramNotifier
 from vdl.leader.progress import ProgressReporter
 from vdl.leader.reaper import Reaper
 from vdl.node.election import LeaderElector
@@ -44,6 +49,8 @@ class NodeRuntime:
         self._progress: Optional[ProgressReporter] = None
         self._reaper: Optional[Reaper] = None
         self._bot: Optional[TelegramBot] = None
+        self._feishu: Optional[FeishuBot] = None
+        self._notifier: Optional[NotifierRouter] = None
         self._consumer: Optional[WorkerConsumer] = None
         self._elector: Optional[LeaderElector] = None
         self._registry: Optional[NodeRegistry] = None
@@ -127,6 +134,19 @@ class NodeRuntime:
             config=cfg,
         )
         self._bot = TelegramBot(cfg, handlers)
+        self._notifier = NotifierRouter()
+        feishu_api = FeishuApi(cfg.feishu.app_id, cfg.feishu.app_secret)
+        feishu_handlers = FeishuHandlers(
+            store=store,
+            history=history,
+            dispatcher=dispatcher,
+            router=self._notifier,
+            config=cfg,
+            elector=self._elector,
+        )
+        self._feishu = FeishuBot(cfg, feishu_handlers)
+        if cfg.feishu.enabled:
+            self._notifier.register("feishu", FeishuNotifier(feishu_api))
         self._uploader = TelethonUploader(
             session_dir=cfg.telegram.session_dir,
             node_id=self.node_id,
@@ -155,11 +175,11 @@ class NodeRuntime:
             download_dir=cfg.node.download_dir,
             interval=cfg.leader.reap_interval,
         )
-        self._progress_factory = lambda client: ProgressReporter(
+        self._progress_factory = lambda: ProgressReporter(
             redis=self.redis,
             keys=self.keys,
             store=store,
-            bot_client=client,
+            notifier=self._notifier,  # type: ignore[arg-type]
         )
 
     async def _on_become_leader(self, term: int) -> None:
@@ -182,12 +202,26 @@ class NodeRuntime:
                     return
                 if self._bot.client is None:
                     raise RuntimeError("bot client missing")
-                self._progress = self._progress_factory(self._bot.client)
+                if self._notifier is not None:
+                    self._notifier.register(
+                        "telegram", TelegramNotifier(self._bot.client)
+                    )
+                self._progress = self._progress_factory()
                 self._reaper = self._reaper_factory()
                 self._leader_tasks = [
                     asyncio.create_task(self._progress.run(), name="progress"),
                     asyncio.create_task(self._reaper.run(), name="reaper"),
                 ]
+                if self.config.feishu.enabled and self._feishu is not None:
+                    try:
+                        self._feishu.start(asyncio.get_running_loop())
+                    except Exception as exc:
+                        self.log.error("feishu_start_failed", error=str(exc))
+                    self._leader_tasks.append(
+                        asyncio.create_task(
+                            self._feishu_watchdog(), name="feishu-watchdog"
+                        )
+                    )
             except Exception as exc:
                 self.log.error("leader_start_failed", error=str(exc))
                 await self._stop_leader_components()
@@ -203,6 +237,28 @@ class NodeRuntime:
             if self._registry is not None:
                 await self._registry.set_role("worker")
 
+    async def _feishu_watchdog(self) -> None:
+        loop = asyncio.get_running_loop()
+        retry_interval = 30.0
+        while not self._stop.is_set():
+            try:
+                await asyncio.wait_for(self._stop.wait(), timeout=5.0)
+                break
+            except asyncio.TimeoutError:
+                pass
+            if self._feishu is None or self._feishu.is_alive:
+                continue
+            try:
+                self._feishu.start(loop)
+            except Exception as exc:
+                self.log.warning("feishu_restart_failed", error=str(exc))
+                try:
+                    await asyncio.wait_for(
+                        self._stop.wait(), timeout=retry_interval
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
     async def _stop_leader_components(self) -> None:
         if self._progress is not None:
             self._progress.stop()
@@ -215,6 +271,11 @@ class NodeRuntime:
         self._leader_tasks = []
         self._progress = None
         self._reaper = None
+        if self._feishu is not None:
+            try:
+                await asyncio.to_thread(self._feishu.stop)
+            except Exception:
+                pass
         if self._bot is not None:
             await self._bot.stop()
 

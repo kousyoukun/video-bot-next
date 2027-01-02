@@ -16,7 +16,7 @@ from vdl.core.cookies import (
 )
 from vdl.core.history import HistoryStore
 from vdl.core.logging import get_logger
-from vdl.core.models import TaskKind, TaskRecord, TaskStatus
+from vdl.core.models import TaskKind, TaskRecord
 from vdl.core.settings import SettingsStore
 from vdl.core.task_store import TaskStore
 from vdl.core.validation import (
@@ -26,6 +26,11 @@ from vdl.core.validation import (
     parse_quality,
 )
 from vdl.leader.dispatcher import Dispatcher
+from vdl.leader.formatting import (
+    format_batch_status,
+    format_history_page,
+    format_queue_list,
+)
 from vdl.leader.progress import format_task_text
 from vdl.node.election import LeaderElector
 from vdl.node.heartbeat import NodeRegistry
@@ -227,23 +232,7 @@ class CommandHandlers:
             return
         if task.kind == TaskKind.BATCH.value:
             children = await self.store.get_tasks(await self.store.batch_children(task.id))
-            done = sum(1 for c in children if c.status == TaskStatus.COMPLETED.value)
-            failed = sum(1 for c in children if c.status == TaskStatus.FAILED.value)
-            lines = [
-                "[%s] 批次状态: %s" % (task.id, task.status),
-                "完成 %d / %d，失败 %d" % (done, len(children), failed),
-            ]
-            for child in sorted(children, key=lambda c: c.index):
-                lines.append(
-                    "%d. %s %s %s"
-                    % (
-                        child.index,
-                        child.id,
-                        child.status,
-                        (child.meta or {}).get("title", ""),
-                    )
-                )
-            await self._reply(chat_id, "\n".join(lines))
+            await self._reply(chat_id, format_batch_status(task, children))
         else:
             await self._reply(chat_id, format_task_text(task, task.progress or {}))
 
@@ -265,27 +254,11 @@ class CommandHandlers:
             except ValueError:
                 page = 0
         tasks, total = await self.history.list_page(page)
-        if not tasks:
-            await self._reply(chat_id, "暂无历史记录")
-            return
-        lines = ["历史记录（第 %d 页，共 %d 条）" % (page + 1, total)]
-        for task in tasks:
-            title = (task.meta or {}).get("title", "")
-            lines.append(
-                "%s | %s | %s %s"
-                % (task.id, task.status, title, task.url)
-            )
-        await self._reply(chat_id, "\n".join(lines))
+        await self._reply(chat_id, format_history_page(tasks, total, page))
 
     async def _cmd_queue(self, chat_id: int) -> None:
         tasks = await self.store.list_queue()
-        if not tasks:
-            await self._reply(chat_id, "当前没有进行中的任务")
-            return
-        lines = ["当前任务 %d 个" % len(tasks)]
-        for task in tasks:
-            lines.append("%s | %s | %s" % (task.id, task.status, task.url))
-        await self._reply(chat_id, "\n".join(lines))
+        await self._reply(chat_id, format_queue_list(tasks))
 
     async def _cmd_quality(self, chat_id: int, sender_id: int, args) -> None:
         if not args:

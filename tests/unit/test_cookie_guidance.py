@@ -21,6 +21,7 @@ from vdl.core.models import (  # noqa: E402
     TaskStatus,
 )
 from vdl.leader.dispatcher import Dispatcher  # noqa: E402
+from vdl.leader.notifier import NotifierRouter, TelegramNotifier  # noqa: E402
 from vdl.leader.progress import ProgressReporter, format_task_text  # noqa: E402
 from vdl.worker.consumer import WorkerConsumer  # noqa: E402
 from vdl.worker.downloader import classify_download_error  # noqa: E402
@@ -272,7 +273,9 @@ class ProgressCookieNotificationTest(unittest.TestCase):
         bot = FakeBotClient()
 
         async def run():
-            reporter = ProgressReporter(redis, Keys("vdl:"), store, bot)
+            router = NotifierRouter()
+            router.register("telegram", TelegramNotifier(bot))
+            reporter = ProgressReporter(redis, Keys("vdl:"), store, router)
             await reporter._tick()
 
         asyncio.run(run())

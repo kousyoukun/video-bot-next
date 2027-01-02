@@ -68,6 +68,13 @@ class TelegramConfig(BaseModel):
     bot_token: str = ""
 
 
+class FeishuConfig(BaseModel):
+    enabled: bool = False
+    admin_open_id: str = ""
+    app_id: str = ""
+    app_secret: str = ""
+
+
 class PlatformsConfig(BaseModel):
     # 可选白名单；留空表示允许 yt-dlp 支持的所有平台
     supported: List[str] = Field(default_factory=list)
@@ -99,6 +106,7 @@ class Settings(BaseModel):
     redis: RedisConfig = Field(default_factory=RedisConfig)
     leader: LeaderConfig = Field(default_factory=LeaderConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
+    feishu: FeishuConfig = Field(default_factory=FeishuConfig)
     platforms: PlatformsConfig = Field(default_factory=PlatformsConfig)
     download: DownloadConfig = Field(default_factory=DownloadConfig)
     cookies: CookiesConfig = Field(default_factory=CookiesConfig)
@@ -142,4 +150,17 @@ def load_settings(path: Optional[str] = None) -> Settings:
         settings.telegram.bot_token = os.environ["VDL_TELEGRAM_BOT_TOKEN"]
     if os.environ.get("VDL_TELEGRAM_OWNER_ID"):
         settings.telegram.owner_id = int(os.environ["VDL_TELEGRAM_OWNER_ID"])
+    if os.environ.get("VDL_FEISHU_ENABLED"):
+        settings.feishu.enabled = os.environ["VDL_FEISHU_ENABLED"].strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+    if os.environ.get("VDL_FEISHU_APP_ID"):
+        settings.feishu.app_id = os.environ["VDL_FEISHU_APP_ID"]
+    if os.environ.get("VDL_FEISHU_APP_SECRET"):
+        settings.feishu.app_secret = os.environ["VDL_FEISHU_APP_SECRET"]
+    if os.environ.get("VDL_FEISHU_ADMIN_OPEN_ID"):
+        settings.feishu.admin_open_id = os.environ["VDL_FEISHU_ADMIN_OPEN_ID"]
     return settings

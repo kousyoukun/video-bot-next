@@ -51,6 +51,7 @@ class Dispatcher:
         message_id: str,
         user_id: str,
         term: str = "",
+        source: str = "telegram",
     ) -> SubmitResult:
         platform, error = validate_download_url(
             url, tuple(self.config.platforms.supported)
@@ -76,6 +77,7 @@ class Dispatcher:
             user_id=user_id,
             quality_requested=quality,
             term=term,
+            source=source,
         )
         await self.store.bump_stats("tasks_total")
         self.log.info(

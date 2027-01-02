@@ -9,6 +9,7 @@ from vdl.core.keys import Keys
 from vdl.core.logging import get_logger
 from vdl.core.models import TaskKind, TaskRecord, TaskStatus, TERMINAL_STATUSES
 from vdl.core.task_store import TaskStore
+from vdl.leader.notifier import NotifierRouter
 
 
 def _fmt_bytes(value: Optional[float]) -> str:
@@ -121,21 +122,21 @@ def format_task_text(task: TaskRecord, progress: Dict[str, Any]) -> str:
 
 
 class ProgressReporter:
-    """Leader loop: aggregate batch progress and edit Telegram messages."""
+    """Leader loop: aggregate batch progress and edit progress messages."""
 
     def __init__(
         self,
         redis: Any,
         keys: Keys,
         store: TaskStore,
-        bot_client: Any,
+        notifier: NotifierRouter,
         interval: float = 1.0,
         edit_interval: float = 3.0,
     ) -> None:
         self.redis = redis
         self.keys = keys
         self.store = store
-        self.bot_client = bot_client
+        self.notifier = notifier
         self.interval = interval
         self.edit_interval = edit_interval
         self._last_edit: Dict[Tuple[str, str], float] = {}
@@ -206,12 +207,9 @@ class ProgressReporter:
                 await self._maybe_edit(task, text)
             elif task.chat_id:
                 try:
-                    chat: Any = (
-                        int(task.chat_id)
-                        if str(task.chat_id).lstrip("-").isdigit()
-                        else task.chat_id
+                    await self.notifier.send(
+                        task.source or "telegram", str(task.chat_id), text
                     )
-                    await self.bot_client.send_message(chat, text)
                 except Exception as exc:
                     self.log.warning(
                         "terminal_task_notify_failed",
@@ -331,9 +329,15 @@ class ProgressReporter:
             return
         if not terminal and now - last_ts < self.edit_interval:
             return
+        actions = None if terminal else [{"action": "cancel", "task_id": task.id}]
         try:
-            chat: Any = int(task.chat_id) if str(task.chat_id).lstrip("-").isdigit() else task.chat_id
-            await self.bot_client.edit_message(chat, int(task.message_id), text)
+            await self.notifier.edit(
+                task.source or "telegram",
+                str(task.chat_id),
+                str(task.message_id),
+                text,
+                actions=actions,
+            )
             self._last_edit[key] = now
             self._last_text[key] = text
             if terminal:

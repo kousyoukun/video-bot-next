@@ -17,6 +17,10 @@ services:
       VDL_TELEGRAM_API_HASH: "${VDL_TELEGRAM_API_HASH}"
       VDL_TELEGRAM_BOT_TOKEN: "${VDL_TELEGRAM_BOT_TOKEN}"
       VDL_TELEGRAM_OWNER_ID: "${VDL_TELEGRAM_OWNER_ID}"
+      VDL_FEISHU_ENABLED: "${VDL_FEISHU_ENABLED:-false}"
+      VDL_FEISHU_APP_ID: "${VDL_FEISHU_APP_ID:-}"
+      VDL_FEISHU_APP_SECRET: "${VDL_FEISHU_APP_SECRET:-}"
+      VDL_FEISHU_ADMIN_OPEN_ID: "${VDL_FEISHU_ADMIN_OPEN_ID:-}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
